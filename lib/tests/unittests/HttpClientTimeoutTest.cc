@@ -459,7 +459,7 @@ DROGON_TEST(HttpClientResponseTimeoutWithPartialPipelinedResponse)
     CHECK(second.connection == partial.connection);
     CHECK(second.headers.find("GET /next ") == 0);
     CHECK(client->outstandingRequests() == 2);
-    partial.connection->send("te");
+    partial.connection->send("st");
     server.respond(second, "next");
     const auto response = next.get();
     REQUIRE(response.first == ReqResult::Ok);
