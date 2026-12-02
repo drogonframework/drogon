@@ -88,8 +88,8 @@ class DROGON_EXPORT HttpClient : public trantor::NonCopyable
         }
 
         /// Time waiting for a connection on which the request can be sent.
-        /// This includes DNS lookup, TCP connection,
-        /// TLS handshake and waiting for a pipeline slot on a busy connection.
+        /// This includes DNS lookup, TCP connection, proxy tunnel setup, TLS
+        /// handshake and waiting for a pipeline slot on a busy connection.
         /// Expiry completes the request with ReqResult::ConnectTimeout.
         double connectTimeout;
 
@@ -406,6 +406,45 @@ class DROGON_EXPORT HttpClient : public trantor::NonCopyable
                                        trantor::EventLoop *loop = nullptr,
                                        bool useOldTLS = false,
                                        bool validateCert = true);
+
+    /**
+     * @brief Create a client that reaches its destination through an HTTP
+     * proxy.
+     *
+     * @param hostString Destination URL with an http:// or https:// scheme.
+     * @param proxyUrl Proxy URL with an http:// scheme.
+     * @param loop Event loop, or nullptr to use the application event loop.
+     * @param useOldTLS Enable TLS 1.0 and 1.1 for HTTPS destinations.
+     * @param validateCert Validate the destination certificate for HTTPS.
+     * @throws std::invalid_argument If either URL is invalid or unsupported.
+     *
+     * Both URLs contain only a scheme, host, and optional port and trailing
+     * slash. The client is bound to the destination URL. Set the request path
+     * separately. For HTTP destinations, the request target is absolute and
+     * the Host header comes from the destination URL.
+     *
+     * HTTPS destinations use a CONNECT tunnel. A rejected CONNECT, including
+     * a 407 response, is reported as ReqResult::BadResponse. Proxy
+     * authentication is unsupported for CONNECT. Proxy-Authorization is
+     * omitted from both CONNECT and the requests sent through the tunnel.
+     */
+    static HttpClientPtr newHttpClientWithProxy(
+        const std::string &hostString,
+        const std::string &proxyUrl,
+        trantor::EventLoop *loop = nullptr,
+        bool useOldTLS = false,
+        bool validateCert = true);
+
+    /// Create a client that uses an HTTP proxy with per-phase timeouts.
+    /// For HTTPS destinations, the connection budget includes CONNECT and the
+    /// TLS handshake with the destination.
+    static HttpClientPtr newHttpClientWithProxy(
+        const std::string &hostString,
+        const std::string &proxyUrl,
+        Timeouts timeouts,
+        trantor::EventLoop *loop = nullptr,
+        bool useOldTLS = false,
+        bool validateCert = true);
 
     virtual ~HttpClient()
     {

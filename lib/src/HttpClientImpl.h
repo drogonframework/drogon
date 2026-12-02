@@ -26,7 +26,9 @@
 #include <future>
 #include <list>
 #include <mutex>
+#include <optional>
 #include <queue>
+#include <utility>
 #include <vector>
 #include "impl_forwards.h"
 
@@ -46,6 +48,12 @@ class HttpClientImpl final : public HttpClient,
                    const std::string &hostString,
                    bool useOldTLS = false,
                    bool validateCert = true,
+                   Timeouts timeouts = {0, 0});
+    HttpClientImpl(trantor::EventLoop *loop,
+                   const std::string &hostString,
+                   const std::string &proxyUrl,
+                   bool useOldTLS,
+                   bool validateCert,
                    Timeouts timeouts = {0, 0});
     void sendRequest(const HttpRequestPtr &req,
                      const HttpReqCallback &callback,
@@ -164,22 +172,48 @@ class HttpClientImpl final : public HttpClient,
     void enqueueRequest(const PendingRequestPtr &pending);
     void failBufferedRequest(PendingRequestPtr pending, ReqResult result);
     void removeBufferedRequest(const PendingRequestPtr &pending);
-    void sendBufferedRequest(const trantor::TcpConnectionPtr &connPtr);
-    void completeSentRequest(ReqResult result, const HttpResponsePtr &response);
+
+    struct Proxy
+    {
+        std::string host;
+        trantor::InetAddress address;
+        std::string targetAuthority;
+        bool targetPortSpecified;
+    };
+
     std::shared_ptr<trantor::TcpClient> tcpClientPtr_;
     trantor::EventLoop *loop_;
     trantor::InetAddress serverAddr_;
     bool useSSL_;
     bool validateCert_;
+    std::optional<Proxy> proxy_;
+    bool tunnelReady_{false};
+    bool connectionClosing_{false};
+
+    bool usesTunnel() const
+    {
+        return proxy_ && useSSL_;
+    }
+
+    const trantor::InetAddress &connectAddress() const
+    {
+        return proxy_ ? proxy_->address : serverAddr_;
+    }
+
+    trantor::TLSPolicyPtr makeTlsPolicy() const;
+    void sendBufferedRequests(const trantor::TcpConnectionPtr &connPtr);
+    void onProxyConnectResponse(const trantor::TcpConnectionPtr &connPtr,
+                                trantor::MsgBuffer *msg);
     void sendReq(const trantor::TcpConnectionPtr &connPtr,
                  const PendingRequestPtr &pending);
     void sendRequestInLoop(const HttpRequestPtr &req,
                            HttpReqCallback &&callback,
                            double timeout);
     void handleCookies(const HttpResponseImplPtr &resp);
-    void handleResponse(const HttpResponseImplPtr &resp,
+    bool handleResponse(const HttpResponseImplPtr &resp,
                         const trantor::TcpConnectionPtr &connPtr);
-    void createTcpClient();
+    void createTcpClient(const trantor::InetAddress &address);
+    void connectToEndpoint();
     std::queue<PendingRequestPtr> pipeliningCallbacks_;
     RequestBuffer requestsBuffer_;
     const Timeouts timeouts_;

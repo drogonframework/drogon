@@ -2,6 +2,8 @@ link_libraries(${PROJECT_NAME})
 if(WIN32)
   link_libraries(iphlpapi)
 endif(WIN32)
+set_source_files_properties(unittests/HttpClientTimeoutTest.cc PROPERTIES
+  COMPILE_DEFINITIONS "DROGON_TEST_CERT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/unittests/fixtures\"")
 set(UNITTEST_SOURCES
     unittests/main.cc
     unittests/Base64Test.cc
@@ -15,6 +17,7 @@ set(UNITTEST_SOURCES
     unittests/HttpHeaderTest.cc
     unittests/HttpUtilsTest.cc
     unittests/HttpResponseSwapTest.cc
+    unittests/HttpClientProxyTest.cc
     unittests/HttpClientTimeoutTest.cc
     unittests/MD5Test.cc
     unittests/MsgBufferTest.cc
@@ -68,6 +71,8 @@ if(NOT (CMAKE_CXX_COMPILER_ID MATCHES "MSVC" AND BUILD_SHARED_LIBS))
 endif()
 
 add_executable(unittest ${UNITTEST_SOURCES})
+set_source_files_properties(unittests/HttpClientProxyTest.cc PROPERTIES
+  COMPILE_DEFINITIONS "DROGON_TEST_CERT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/unittests/fixtures\"")
 
 if (BUILD_CTL)
   set(INTEGRATION_TEST_CLIENT_SOURCES
@@ -80,7 +85,8 @@ if (BUILD_CTL)
       integration_test/client/ExpectContinueTest.cc
       integration_test/client/RequestStreamTest.cc
       integration_test/client/ContentLengthFramingTest.cc
-      integration_test/client/StaticFileTraversalTest.cc)
+      integration_test/client/StaticFileTraversalTest.cc
+      integration_test/client/PathPlusSignTest.cc)
 
   set(INTEGRATION_TEST_SERVER_SOURCES
       integration_test/server/CustomCtrl.cc

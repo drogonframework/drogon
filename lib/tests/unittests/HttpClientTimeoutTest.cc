@@ -29,27 +29,41 @@ struct ReceivedRequest
 class TimeoutTestServer
 {
   public:
-    explicit TimeoutTestServer(bool readRawData = false)
+    enum class Input
+    {
+        Http,
+        WaitForTls,
+        Raw
+    };
+
+    explicit TimeoutTestServer(trantor::ConnectionCallback callback = {},
+                               Input input = Input::Http)
     {
         std::promise<void> ready;
-        app().getLoop()->queueInLoop([this, &ready, readRawData]() {
+        app().getLoop()->queueInLoop([this, &ready, &callback, input]() {
             server_ = std::make_unique<trantor::TcpServer>(
                 app().getLoop(),
                 trantor::InetAddress("127.0.0.1", 0),
                 "http-client-timeout-test");
             port_ = server_->address().toPort();
-            server_->setRecvMessageCallback([this, readRawData](
+            if (callback)
+                server_->setConnectionCallback(std::move(callback));
+            server_->setRecvMessageCallback([this, input](
                                                 const trantor::TcpConnectionPtr
                                                     &connection,
                                                 trantor::MsgBuffer *buffer) {
+                if (input == Input::WaitForTls &&
+                    !connection->isSSLConnection())
+                    return;
                 while (buffer->readableBytes() != 0)
                 {
                     const std::string data(buffer->peek(),
                                            buffer->readableBytes());
                     const auto end = data.find("\r\n\r\n");
-                    if (!readRawData && end == std::string::npos)
+                    if (input != Input::Raw && end == std::string::npos)
                         return;
-                    const auto size = readRawData ? data.size() : end + 4;
+                    const auto size =
+                        input == Input::Raw ? data.size() : end + 4;
                     {
                         std::lock_guard<std::mutex> lock(mutex_);
                         requests_.push_back({connection, data.substr(0, size)});
@@ -75,9 +89,10 @@ class TimeoutTestServer
         stopped.get_future().get();
     }
 
-    HttpClientPtr client() const
+    HttpClientPtr client(bool useTls = false) const
     {
-        return HttpClient::newHttpClient("127.0.0.1", port_);
+        return HttpClient::newHttpClient(
+            "127.0.0.1", port_, useTls, nullptr, false, false);
     }
 
     HttpClientPtr client(HttpClient::Timeouts timeouts,
@@ -133,7 +148,7 @@ HttpRequestPtr requestFor(const std::string &path, HttpMethod method = Get)
 
 std::future<Response> send(const HttpClientPtr &client,
                            const HttpRequestPtr &request,
-                           double timeout,
+                           double timeout = 5.0,
                            std::shared_ptr<std::atomic<size_t>> calls = nullptr)
 {
     auto completed = std::make_shared<std::promise<Response>>();
@@ -163,6 +178,46 @@ void drainLoop()
     drained.get_future().get();
 }
 }  // namespace
+
+DROGON_TEST(HttpClientBuffersNewRequestDuringCloseDelimitedResponse)
+{
+    HttpClientPtr client;
+    std::promise<std::future<Response>> submitted;
+    bool submittedDuringClose = false;
+    TimeoutTestServer server([&](const trantor::TcpConnectionPtr &connection) {
+        if (connection->disconnected() && !submittedDuringClose)
+        {
+            submittedDuringClose = true;
+            submitted.set_value(send(client, "/next"));
+        }
+    });
+    client = server.client();
+    client->setPipeliningDepth(1);
+    auto first = send(client, "/first");
+    auto firstRequest = server.receive();
+
+    // The client half-closes after seeing a response delimited by EOF.
+    // Holding the server connection delays EOF until the next request is
+    // queued.
+    firstRequest.connection->send("HTTP/1.1 200 OK\r\n\r\nfirst");
+    auto pending = submitted.get_future();
+    REQUIRE(pending.wait_for(std::chrono::seconds(5)) ==
+            std::future_status::ready);
+    auto next = pending.get();
+    CHECK(client->requestsBufferSize() == 1);
+    firstRequest.connection.reset();
+
+    const auto firstResponse = first.get();
+    REQUIRE(firstResponse.first == ReqResult::Ok);
+    CHECK(firstResponse.second->body() == "first");
+    const auto nextRequest = server.receive();
+    CHECK(nextRequest.headers.find("GET /next ") == 0);
+    server.respond(nextRequest, "next");
+    const auto nextResponse = next.get();
+    REQUIRE(nextResponse.first == ReqResult::Ok);
+    CHECK(nextResponse.second->body() == "next");
+    CHECK(client->outstandingRequests() == 0);
+}
 
 DROGON_TEST(HttpClientTimeoutReleasesClientAndCallback)
 {
@@ -327,6 +382,70 @@ DROGON_TEST(HttpClientTimeoutRemovesUnsentRequest)
     CHECK(client->outstandingRequests() == 0);
 }
 
+DROGON_TEST(HttpClientTimeoutRemovesFirstRequestBeforeTlsHandshake)
+{
+    if (!utils::supportsTls())
+        return;
+
+    std::promise<trantor::TcpConnectionPtr> accepted;
+    TimeoutTestServer server(
+        [&accepted](const trantor::TcpConnectionPtr &connection) {
+            if (connection->connected() && !connection->isSSLConnection())
+                accepted.set_value(connection);
+        },
+        TimeoutTestServer::Input::WaitForTls);
+    auto client = server.client(true);
+    auto first = send(client, "/never-sent", 0.1);
+    const auto expired = first.get();
+    CHECK(expired.first == ReqResult::Timeout);
+    CHECK(expired.second == nullptr);
+    CHECK(client->requestsBufferSize() == 0);
+    CHECK(client->outstandingRequests() == 0);
+
+    // The server holds back its TLS handshake until the first request expires.
+    auto incoming = accepted.get_future();
+    REQUIRE(incoming.wait_for(std::chrono::seconds(5)) ==
+            std::future_status::ready);
+    auto connection = incoming.get();
+    connection->startEncryption(trantor::TLSPolicy::defaultServerPolicy(
+                                    DROGON_TEST_CERT_DIR "/proxy-test.crt",
+                                    DROGON_TEST_CERT_DIR "/proxy-test.key"),
+                                true);
+    auto next = send(client, "/next");
+    const auto request = server.receive();
+    REQUIRE(request.headers.find("GET /next ") == 0);
+    server.respond(request, "next");
+    const auto response = next.get();
+    REQUIRE(response.first == ReqResult::Ok);
+    CHECK(response.second->body() == "next");
+    CHECK(client->outstandingRequests() == 0);
+}
+
+DROGON_TEST(HttpClientTimeoutRemovesOnlyTheExpiredSubmission)
+{
+    TimeoutTestServer server;
+    auto client = server.client();
+    auto blocker = send(client, "/blocker");
+    const auto blockerRequest = server.receive();
+
+    auto request = requestFor("/reused");
+    auto retained = send(client, request);
+    auto expired = send(client, request, 0.1);
+    CHECK(expired.get().first == ReqResult::Timeout);
+    CHECK(client->requestsBufferSize() == 1);
+    CHECK(client->outstandingRequests() == 2);
+
+    server.respond(blockerRequest, "blocker");
+    REQUIRE(blocker.get().first == ReqResult::Ok);
+    const auto remainingRequest = server.receive();
+    CHECK(remainingRequest.headers.find("GET /reused ") == 0);
+    server.respond(remainingRequest, "retained");
+    const auto response = retained.get();
+    REQUIRE(response.first == ReqResult::Ok);
+    CHECK(response.second->body() == "retained");
+    CHECK(client->outstandingRequests() == 0);
+}
+
 DROGON_TEST(HttpClientWithoutTimeoutKeepsClientUntilResponse)
 {
     TimeoutTestServer server;
@@ -351,7 +470,7 @@ DROGON_TEST(HttpClientConnectTimeoutWhileAwaitingHandshake)
 
     // Read the ClientHello without completing TLS. TCP is connected, but the
     // client cannot dispatch an HTTP request yet.
-    TimeoutTestServer server(true);
+    TimeoutTestServer server({}, TimeoutTestServer::Input::Raw);
     auto client = server.client(HttpClient::Timeouts{0.2, 0.1}, true);
     for (const bool retry : {false, true})
     {
