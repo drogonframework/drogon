@@ -80,7 +80,10 @@ jobs:
 
       - name: Install dependencies
         # Already installed: brotli, zlib, lz4, sqlite3
-        run: brew install ninja jsoncpp mariadb hiredis redis spdlog postgresql@14
+        run: |
+          brew install ninja jsoncpp mariadb hiredis redis spdlog postgresql@17
+          echo "PostgreSQL_ROOT=$(brew --prefix postgresql@17)" >> "$GITHUB_ENV"
+          echo "$(brew --prefix postgresql@17)/bin" >> "$GITHUB_PATH"
 
       - name: Create Build Environment & Configure Cmake
         # Some projects don't allow in-source building, so create a separate build directory
@@ -90,6 +93,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=$BUILD_TYPE \
             -DBUILD_TESTING=on             \
             -DUSE_SPDLOG=ON                \
+            -DPostgreSQL_LIBRARY="$(pg_config --libdir)/libpq.dylib" \
             -DBUILD_SHARED_LIBS=OFF
 
       - name: Build
@@ -99,7 +103,7 @@ jobs:
 
       - name: Prepare for testing
         run: |
-          brew services restart postgresql@14
+          brew services restart postgresql@17
           for _ in {1..30}; do
             if pg_isready -h 127.0.0.1 -p 5432 -U postgres; then
               break
