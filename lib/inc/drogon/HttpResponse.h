@@ -515,7 +515,9 @@ class DROGON_EXPORT HttpResponse
      * @note if the Connection is keep-alive and the Content-Length header is
      * not set, the stream data is sent with Transfer-Encoding: chunked.
      * @param callback function to retrieve the stream data (stream ends when a
-     *                 zero size is returned) the callback will be called with
+     *                 zero size is returned, trantor::kStreamPending when no
+     *                 data is available yet: it is called again later, without
+     *                 blocking the IO thread) the callback will be called with
      *                 nullptr when the send is finished/interrupted so that it
      *                 cleans up its internals.
      * @param attachmentFileName if the parameter is not empty, the browser
