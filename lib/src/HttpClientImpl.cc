@@ -52,9 +52,9 @@ void HttpClientImpl::sendBufferedRequests(const TcpConnectionPtr &connPtr)
     while (pipeliningCallbacks_.size() <= pipeliningDepth_ &&
            !requestsBuffer_.empty())
     {
-        sendReq(connPtr, requestsBuffer_.front().first);
-        pipeliningCallbacks_.push(std::move(requestsBuffer_.front()));
-        popFrontRequest();
+        auto pending = requestsBuffer_.front();
+        removeBufferedRequest(pending);
+        sendReq(connPtr, pending);
     }
 }
 
@@ -120,17 +120,18 @@ void HttpClientImpl::createTcpClient(const InetAddress &address)
             {
                 LOG_TRACE << "connection disconnect";
                 auto responseParser = connPtr->getContext<HttpResponseParser>();
-                if (responseParser && responseParser->parseResponseOnClose() &&
+                if (!thisPtr->pipeliningCallbacks_.empty() && responseParser &&
+                    responseParser->parseResponseOnClose() &&
                     responseParser->gotAll())
                 {
                     auto &firstReq = thisPtr->pipeliningCallbacks_.front();
-                    if (firstReq.first->method() == Head)
+                    if (firstReq->isHead)
                     {
                         responseParser->setForHeadMethod();
                     }
                     auto resp = responseParser->responseImpl();
                     responseParser->reset();
-                    thisPtr->handleResponse(resp, std::move(firstReq), connPtr);
+                    thisPtr->handleResponse(resp, connPtr);
                     return;
                 }
                 thisPtr->onError(ReqResult::NetworkFailure);
@@ -214,11 +215,13 @@ HttpClientImpl::HttpClientImpl(trantor::EventLoop *loop,
                                const trantor::InetAddress &addr,
                                bool useSSL,
                                bool useOldTLS,
-                               bool validateCert)
+                               bool validateCert,
+                               Timeouts timeouts)
     : loop_(loop),
       serverAddr_(addr),
       useSSL_(useSSL),
       validateCert_(validateCert),
+      timeouts_(timeouts),
       useOldTLS_(useOldTLS)
 {
 }
@@ -226,8 +229,12 @@ HttpClientImpl::HttpClientImpl(trantor::EventLoop *loop,
 HttpClientImpl::HttpClientImpl(trantor::EventLoop *loop,
                                const std::string &hostString,
                                bool useOldTLS,
-                               bool validateCert)
-    : loop_(loop), validateCert_(validateCert), useOldTLS_(useOldTLS)
+                               bool validateCert,
+                               Timeouts timeouts)
+    : loop_(loop),
+      validateCert_(validateCert),
+      timeouts_(timeouts),
+      useOldTLS_(useOldTLS)
 {
     auto lowerHost = hostString;
     std::transform(lowerHost.begin(),
@@ -389,8 +396,12 @@ HttpClientImpl::HttpClientImpl(trantor::EventLoop *loop,
                                const std::string &hostString,
                                const std::string &proxyUrl,
                                bool useOldTLS,
-                               bool validateCert)
-    : loop_(loop), validateCert_(validateCert), useOldTLS_(useOldTLS)
+                               bool validateCert,
+                               Timeouts timeouts)
+    : loop_(loop),
+      validateCert_(validateCert),
+      timeouts_(timeouts),
+      useOldTLS_(useOldTLS)
 {
     auto destination = parseHttpEndpoint(hostString, true);
     auto proxy = parseHttpEndpoint(proxyUrl, false);
@@ -438,101 +449,69 @@ void HttpClientImpl::sendRequest(const drogon::HttpRequestPtr &req,
         });
 }
 
-struct RequestCallbackParams
+void HttpClientImpl::PendingRequest::complete(ReqResult result,
+                                              const HttpResponsePtr &response)
 {
-    RequestCallbackParams(HttpReqCallback &&cb, HttpClientImplPtr client)
-        : callback(std::move(cb)), clientPtr(std::move(client))
-    {
-    }
-
-    drogon::HttpReqCallback callback;
-    HttpClientImplPtr clientPtr;
-    bool timeoutFlag{false};
-};
-
-struct TimedRequestCallback
-{
-    std::shared_ptr<RequestCallbackParams> params;
-
-    void operator()(ReqResult result, const HttpResponsePtr &response) const
-    {
-        if (params->timeoutFlag)
-            return;
-
-        params->timeoutFlag = true;
-        auto client = std::move(params->clientPtr);
-        auto callback = std::exchange(params->callback, {});
-        callback(result, response);
-    }
-};
-
-void HttpClientImpl::sendRequestInLoop(const HttpRequestPtr &req,
-                                       HttpReqCallback &&callback,
-                                       double timeout)
-{
-    if (timeout <= 0)
-    {
-        auto callbackWithClient =
-            [thisPtr = shared_from_this(),
-             callback = std::move(callback)](ReqResult result,
-                                             const HttpResponsePtr &response) {
-                callback(result, response);
-            };
-        sendRequestInLoop(req, std::move(callbackWithClient));
+    if (!client)
         return;
-    }
+    // Release both owners even when this slot must wait for a late response.
+    auto keepAlive = std::move(client);
+    auto cb = std::exchange(callback, {});
+    cb(result, response);
+}
 
-    auto callbackParamsPtr =
-        std::make_shared<RequestCallbackParams>(std::move(callback),
-                                                shared_from_this());
+void HttpClientImpl::startTimeout(const PendingRequestPtr &pending,
+                                  double seconds,
+                                  ReqResult result)
+{
+    if (seconds <= 0)
+        return;
 
-    loop_->runAfter(
-        timeout,
-        [weakCallbackBackPtr =
-             std::weak_ptr<RequestCallbackParams>(callbackParamsPtr)] {
-            auto callbackParamsPtr = weakCallbackBackPtr.lock();
-            if (callbackParamsPtr != nullptr)
-            {
-                if (callbackParamsPtr->timeoutFlag)
-                {
-                    return;
-                }
+    loop_->runAfter(seconds,
+                    [weak = std::weak_ptr<PendingRequest>(pending), result]() {
+                        auto pending = weak.lock();
+                        if (!pending || !pending->client)
+                            return;
+                        auto &client = *pending->client;
+                        if (pending->bufferPosition !=
+                            client.requestsBuffer_.end())
+                        {
+                            client.failBufferedRequest(pending, result);
+                        }
+                        else if (result != ReqResult::ConnectTimeout)
+                        {
+                            // Keep the FIFO slot for a late response to this
+                            // submission.
+                            pending->complete(result, nullptr);
+                        }
+                    });
+}
 
-                callbackParamsPtr->timeoutFlag = true;
-                // Release ownership after completion, even if no response ever
-                // arrives. Keep the client alive while invoking the callback.
-                auto thisPtr = std::move(callbackParamsPtr->clientPtr);
-                auto callback = std::exchange(callbackParamsPtr->callback, {});
+void HttpClientImpl::enqueueRequest(const PendingRequestPtr &pending)
+{
+    pending->bufferPosition =
+        requestsBuffer_.insert(requestsBuffer_.end(), pending);
+    requestsBufferSize_.fetch_add(1, std::memory_order_relaxed);
+    startTimeout(pending, timeouts_.connectTimeout, ReqResult::ConnectTimeout);
+}
 
-                for (auto iter = thisPtr->requestsBuffer_.begin();
-                     iter != thisPtr->requestsBuffer_.end();
-                     ++iter)
-                {
-                    // A request object can be submitted more than once.
-                    const auto *queued =
-                        iter->second.target<TimedRequestCallback>();
-                    if (queued && queued->params == callbackParamsPtr)
-                    {
-                        thisPtr->eraseRequest(iter);
-                        thisPtr->outstandingRequests_.fetch_sub(
-                            1, std::memory_order_relaxed);
-                        if (thisPtr->proxy_ && thisPtr->tcpClientPtr_ &&
-                            thisPtr->requestsBuffer_.empty() &&
-                            thisPtr->pipeliningCallbacks_.empty() &&
-                            ((thisPtr->usesTunnel() &&
-                              !thisPtr->tunnelReady_) ||
-                             !thisPtr->tcpClientPtr_->connection()))
-                            thisPtr->tcpClientPtr_.reset();
-                        break;
-                    }
-                }
+void HttpClientImpl::removeBufferedRequest(const PendingRequestPtr &pending)
+{
+    requestsBuffer_.erase(pending->bufferPosition);
+    pending->bufferPosition = requestsBuffer_.end();
+    requestsBufferSize_.fetch_sub(1, std::memory_order_relaxed);
+}
 
-                // An already sent request must stay in the response queue so
-                // a late response cannot be mistaken for the next request's.
-                callback(ReqResult::Timeout, nullptr);
-            }
-        });
-    sendRequestInLoop(req, TimedRequestCallback{std::move(callbackParamsPtr)});
+void HttpClientImpl::failBufferedRequest(PendingRequestPtr pending,
+                                         ReqResult result)
+{
+    removeBufferedRequest(pending);
+    outstandingRequests_.fetch_sub(1, std::memory_order_relaxed);
+    if (proxy_ && tcpClientPtr_ && requestsBuffer_.empty() &&
+        pipeliningCallbacks_.empty() &&
+        ((usesTunnel() && !tunnelReady_) || !tcpClientPtr_->connection()))
+        tcpClientPtr_.reset();
+    pending->complete(result, nullptr);
 }
 
 static bool isValidIpAddr(const trantor::InetAddress &addr)
@@ -558,13 +537,15 @@ static bool isValidIpAddr(const trantor::InetAddress &addr)
 }
 
 void HttpClientImpl::sendRequestInLoop(const drogon::HttpRequestPtr &req,
-                                       drogon::HttpReqCallback &&callback)
+                                       drogon::HttpReqCallback &&callback,
+                                       double timeout)
 {
     outstandingRequests_.fetch_add(1, std::memory_order_relaxed);
 
     loop_->assertInLoopThread();
-    // The completion wrapper owns the client until completion or timeout.
-    // Queue entries must not add another client reference that outlives it.
+    auto pending = std::make_shared<PendingRequest>(PendingRequest{
+        req, std::move(callback), shared_from_this(), requestsBuffer_.end()});
+    startTimeout(pending, timeout, ReqResult::Timeout);
     for (const auto &header : headers_)
     {
         if (proxy_ && header.first == "proxy-authorization")
@@ -610,36 +591,24 @@ void HttpClientImpl::sendRequestInLoop(const drogon::HttpRequestPtr &req,
 
     if (!tcpClientPtr_)
     {
-        enqueueRequest(req, std::move(callback));
+        enqueueRequest(pending);
         connectToEndpoint();
         return;
     }
 
-    if (connectionClosing_ || (usesTunnel() && !tunnelReady_))
-    {
-        enqueueRequest(req, std::move(callback));
-        return;
-    }
-
-    // send request;
     auto connPtr = tcpClientPtr_->connection();
-    // Not connected, push request to buffer and wait for connection
-    if (!connPtr || !connPtr->connected())
+    // The response parser is installed when a direct TLS connection is ready.
+    // A proxied TLS connection also needs its CONNECT and TLS handshake.
+    if (!connectionClosing_ && (!usesTunnel() || tunnelReady_) && connPtr &&
+        connPtr->connected() && connPtr->hasContext() &&
+        requestsBuffer_.empty() &&
+        pipeliningCallbacks_.size() <= pipeliningDepth_)
     {
-        enqueueRequest(req, std::move(callback));
-        return;
-    }
-
-    // Connected, send request now
-    if (pipeliningCallbacks_.size() <= pipeliningDepth_ &&
-        requestsBuffer_.empty())
-    {
-        sendReq(connPtr, req);
-        pipeliningCallbacks_.push({req, std::move(callback)});
+        sendReq(connPtr, pending);
     }
     else
     {
-        enqueueRequest(req, std::move(callback));
+        enqueueRequest(pending);
     }
 }
 
@@ -699,11 +668,10 @@ void HttpClientImpl::connectToEndpoint()
 }
 
 void HttpClientImpl::sendReq(const trantor::TcpConnectionPtr &connPtr,
-                             const HttpRequestPtr &req)
+                             const PendingRequestPtr &pending)
 {
     trantor::MsgBuffer buffer;
-    assert(req);
-    auto implPtr = static_cast<HttpRequestImpl *>(req.get());
+    auto implPtr = static_cast<HttpRequestImpl *>(pending->request.get());
     std::string_view proxyTarget;
     const std::string *proxyAuthorization = nullptr;
     if (proxy_ && !useSSL_)
@@ -728,13 +696,17 @@ void HttpClientImpl::sendReq(const trantor::TcpConnectionPtr &connPtr,
                   << std::string(buffer.peek(), buffer.readableBytes());
     }
     bytesSent_ += buffer.readableBytes();
+    // The caller may reuse and change the request after a timeout.
+    pending->isHead = implPtr->method() == Head;
+    pipeliningCallbacks_.push(pending);
+    startTimeout(pending,
+                 timeouts_.responseTimeout,
+                 ReqResult::ResponseTimeout);
     connPtr->send(std::move(buffer));
 }
 
-bool HttpClientImpl::handleResponse(
-    const HttpResponseImplPtr &resp,
-    std::pair<HttpRequestPtr, HttpReqCallback> &&reqAndCb,
-    const trantor::TcpConnectionPtr &connPtr)
+bool HttpClientImpl::handleResponse(const HttpResponseImplPtr &resp,
+                                    const trantor::TcpConnectionPtr &connPtr)
 {
     assert(!pipeliningCallbacks_.empty());
     auto &coding = resp->getHeaderBy("content-encoding");
@@ -748,7 +720,7 @@ bool HttpClientImpl::handleResponse(
         resp->brDecompress();
     }
 #endif
-    auto cb = std::move(reqAndCb);
+    auto pending = std::move(pipeliningCallbacks_.front());
     pipeliningCallbacks_.pop();
     outstandingRequests_.fetch_sub(1, std::memory_order_relaxed);
     handleCookies(resp);
@@ -761,24 +733,19 @@ bool HttpClientImpl::handleResponse(
         outstandingRequests_.fetch_sub(inFlight.size(),
                                        std::memory_order_relaxed);
         tcpClientPtr_.reset();
-        cb.second(ReqResult::Ok, resp);
+        pending->complete(ReqResult::Ok, resp);
         while (!inFlight.empty())
         {
-            inFlight.front().second(ReqResult::NetworkFailure, nullptr);
+            inFlight.front()->complete(ReqResult::NetworkFailure, nullptr);
             inFlight.pop();
         }
         connectToEndpoint();
         return false;
     }
 
-    cb.second(ReqResult::Ok, resp);
-    if (connPtr->connected() && !requestsBuffer_.empty())
-    {
-        auto &reqAndCallback = requestsBuffer_.front();
-        sendReq(connPtr, reqAndCallback.first);
-        pipeliningCallbacks_.push(std::move(reqAndCallback));
-        popFrontRequest();
-    }
+    pending->complete(ReqResult::Ok, resp);
+    if (connPtr->connected())
+        sendBufferedRequests(connPtr);
     return true;
 }
 
@@ -804,7 +771,7 @@ void HttpClientImpl::onRecvMessage(const trantor::TcpConnectionPtr &connPtr,
             return;
         }
         auto &firstReq = pipeliningCallbacks_.front();
-        if (firstReq.first->method() == Head)
+        if (firstReq->isHead)
         {
             responseParser->setForHeadMethod();
         }
@@ -830,7 +797,7 @@ void HttpClientImpl::onRecvMessage(const trantor::TcpConnectionPtr &connPtr,
                 // the response that actually belongs to the request.
                 continue;
             }
-            if (!handleResponse(resp, std::move(firstReq), connPtr))
+            if (!handleResponse(resp, connPtr))
                 return;
         }
         else
@@ -848,16 +815,38 @@ HttpClientPtr HttpClient::newHttpClient(const std::string &ip,
                                         bool useOldTLS,
                                         bool validateCert)
 {
+    return newHttpClient(
+        ip, port, {0, 0}, useSSL, loop, useOldTLS, validateCert);
+}
+
+HttpClientPtr HttpClient::newHttpClient(const std::string &ip,
+                                        uint16_t port,
+                                        Timeouts timeouts,
+                                        bool useSSL,
+                                        trantor::EventLoop *loop,
+                                        bool useOldTLS,
+                                        bool validateCert)
+{
     bool isIpv6 = ip.find(':') == std::string::npos ? false : true;
     return std::make_shared<HttpClientImpl>(
         loop == nullptr ? HttpAppFrameworkImpl::instance().getLoop() : loop,
         trantor::InetAddress(ip, port, isIpv6),
         useSSL,
         useOldTLS,
-        validateCert);
+        validateCert,
+        timeouts);
 }
 
 HttpClientPtr HttpClient::newHttpClient(const std::string &hostString,
+                                        trantor::EventLoop *loop,
+                                        bool useOldTLS,
+                                        bool validateCert)
+{
+    return newHttpClient(hostString, {0, 0}, loop, useOldTLS, validateCert);
+}
+
+HttpClientPtr HttpClient::newHttpClient(const std::string &hostString,
+                                        Timeouts timeouts,
                                         trantor::EventLoop *loop,
                                         bool useOldTLS,
                                         bool validateCert)
@@ -866,11 +855,23 @@ HttpClientPtr HttpClient::newHttpClient(const std::string &hostString,
         loop == nullptr ? HttpAppFrameworkImpl::instance().getLoop() : loop,
         hostString,
         useOldTLS,
-        validateCert);
+        validateCert,
+        timeouts);
 }
 
 HttpClientPtr HttpClient::newHttpClientWithProxy(const std::string &hostString,
                                                  const std::string &proxyUrl,
+                                                 trantor::EventLoop *loop,
+                                                 bool useOldTLS,
+                                                 bool validateCert)
+{
+    return newHttpClientWithProxy(
+        hostString, proxyUrl, {0, 0}, loop, useOldTLS, validateCert);
+}
+
+HttpClientPtr HttpClient::newHttpClientWithProxy(const std::string &hostString,
+                                                 const std::string &proxyUrl,
+                                                 Timeouts timeouts,
                                                  trantor::EventLoop *loop,
                                                  bool useOldTLS,
                                                  bool validateCert)
@@ -880,7 +881,8 @@ HttpClientPtr HttpClient::newHttpClientWithProxy(const std::string &hostString,
         hostString,
         proxyUrl,
         useOldTLS,
-        validateCert);
+        validateCert,
+        timeouts);
 }
 
 void HttpClientImpl::onError(ReqResult result)
@@ -896,11 +898,11 @@ void HttpClientImpl::onError(ReqResult result)
 
     while (!pipelined.empty())
     {
-        pipelined.front().second(result, nullptr);
+        pipelined.front()->complete(result, nullptr);
         pipelined.pop();
     }
     for (auto &request : buffered)
-        request.second(result, nullptr);
+        request->complete(result, nullptr);
 }
 
 void HttpClientImpl::handleCookies(const HttpResponseImplPtr &resp)
