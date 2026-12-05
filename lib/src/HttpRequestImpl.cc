@@ -1069,24 +1069,44 @@ StreamDecompressStatus HttpRequestImpl::decompressBodyGzip() noexcept
         return StreamDecompressStatus::DecompressError;
     }
 
+    // strm.total_out is reset for every gzip member, so keep our own count.
+    size_t totalOut = 0;
     StreamDecompressStatus status = StreamDecompressStatus::Ok;
     while (true)
     {
         // Inflate another chunk.
         int decompressStatus = inflate(&strm, Z_SYNC_FLUSH);
 
-        if (strm.total_out > maxBodySize)
+        size_t outSize = strm.total_out - lastOut;
+        lastOut = strm.total_out;
+        totalOut += outSize;
+        if (totalOut > maxBodySize)
         {
             setBody("");
             status = StreamDecompressStatus::TooLarge;
             break;
         }
 
-        size_t outSize = strm.total_out - lastOut;
-        lastOut = strm.total_out;
         if (decompressStatus == Z_STREAM_END)
         {
             appendToBody(decompressed.data(), outSize);
+            // A gzip body may consist of several members (RFC 1952,
+            // section 2.2). Keep decoding if another gzip member follows,
+            // any other trailing data is ignored.
+            if (strm.avail_in >= 2 && strm.next_in[0] == 0x1f &&
+                strm.next_in[1] == 0x8b)
+            {
+                if (inflateReset(&strm) != Z_OK)
+                {
+                    setBody("");
+                    status = StreamDecompressStatus::DecompressError;
+                    break;
+                }
+                lastOut = 0;
+                strm.next_out = (Bytef *)decompressed.data();
+                strm.avail_out = static_cast<uInt>(decompressed.size());
+                continue;
+            }
             break;
         }
         else if (decompressStatus != Z_OK)

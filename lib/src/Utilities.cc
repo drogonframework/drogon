@@ -1076,20 +1076,33 @@ std::string gzipDecompress(const char *data, const size_t ndata)
         LOG_ERROR << "inflateInit2 error!";
         return std::string{};
     }
+    // strm.total_out is reset for every gzip member, so keep our own count.
+    size_t totalOut = 0;
     while (!done)
     {
         // Make sure we have enough room and reset the lengths.
-        if (strm.total_out >= decompressed.length())
+        if (totalOut >= decompressed.length())
         {
             decompressed.resize(decompressed.length() * 2);
         }
-        strm.next_out = (Bytef *)decompressed.data() + strm.total_out;
-        strm.avail_out =
-            static_cast<uInt>(decompressed.length() - strm.total_out);
+        strm.next_out = (Bytef *)decompressed.data() + totalOut;
+        strm.avail_out = static_cast<uInt>(decompressed.length() - totalOut);
         // Inflate another chunk.
+        const auto availOut = strm.avail_out;
         int status = inflate(&strm, Z_SYNC_FLUSH);
+        totalOut += availOut - strm.avail_out;
         if (status == Z_STREAM_END)
         {
+            // A gzip stream may consist of several members (RFC 1952,
+            // section 2.2). Keep decoding if another gzip member follows,
+            // any other trailing data is ignored.
+            if (strm.avail_in >= 2 && strm.next_in[0] == 0x1f &&
+                strm.next_in[1] == 0x8b)
+            {
+                if (inflateReset(&strm) != Z_OK)
+                    break;
+                continue;
+            }
             done = true;
         }
         else if (status != Z_OK)
@@ -1102,7 +1115,7 @@ std::string gzipDecompress(const char *data, const size_t ndata)
     // Set real length.
     if (done)
     {
-        decompressed.resize(strm.total_out);
+        decompressed.resize(totalOut);
         return decompressed;
     }
     else
