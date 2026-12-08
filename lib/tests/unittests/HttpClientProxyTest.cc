@@ -410,7 +410,7 @@ DROGON_TEST(HttpClientProxyConnectTimeoutStartsANewTunnelOnRetry)
                 expired.set_value(result);
         },
         5.0);
-    CHECK(expired.get_future().get() == ReqResult::ConnectTimeout);
+    CHECK(expired.get_future().get() == ReqResult::Timeout);
     CHECK(client->outstandingRequests() == 0);
     CHECK(client->requestsBufferSize() == 0);
 

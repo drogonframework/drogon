@@ -77,8 +77,8 @@ class DROGON_EXPORT HttpClient : public trantor::NonCopyable
      *
      * A nonpositive value disables the corresponding phase timeout. The
      * optional total timeout on sendRequest() or sendRequestCoro() spans both
-     * phases. The first deadline to expire determines the result. If the total
-     * timeout expires first, the result is ReqResult::Timeout.
+     * phases. The first deadline to expire completes the request with
+     * ReqResult::Timeout.
      */
     struct Timeouts
     {
@@ -90,12 +90,10 @@ class DROGON_EXPORT HttpClient : public trantor::NonCopyable
         /// Time waiting for a connection on which the request can be sent.
         /// This includes DNS lookup, TCP connection, proxy tunnel setup, TLS
         /// handshake and waiting for a pipeline slot on a busy connection.
-        /// Expiry completes the request with ReqResult::ConnectTimeout.
         double connectTimeout;
 
         /// Time from handoff to the transport until the complete final HTTP
-        /// response arrives. Expiry completes the request with
-        /// ReqResult::ResponseTimeout.
+        /// response arrives.
         double responseTimeout;
     };
 

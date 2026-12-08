@@ -462,13 +462,13 @@ void HttpClientImpl::PendingRequest::complete(ReqResult result,
 
 void HttpClientImpl::startTimeout(const PendingRequestPtr &pending,
                                   double seconds,
-                                  ReqResult result)
+                                  TimeoutKind kind)
 {
     if (seconds <= 0)
         return;
 
     loop_->runAfter(seconds,
-                    [weak = std::weak_ptr<PendingRequest>(pending), result]() {
+                    [weak = std::weak_ptr<PendingRequest>(pending), kind]() {
                         auto pending = weak.lock();
                         if (!pending || !pending->client)
                             return;
@@ -476,13 +476,13 @@ void HttpClientImpl::startTimeout(const PendingRequestPtr &pending,
                         if (pending->bufferPosition !=
                             client.requestsBuffer_.end())
                         {
-                            client.failBufferedRequest(pending, result);
+                            client.expireBufferedRequest(pending, kind);
                         }
-                        else if (result != ReqResult::ConnectTimeout)
+                        else if (kind != TimeoutKind::Connect)
                         {
                             // Keep the FIFO slot for a late response to this
                             // submission.
-                            pending->complete(result, nullptr);
+                            pending->complete(ReqResult::Timeout, nullptr);
                         }
                     });
 }
@@ -492,7 +492,7 @@ void HttpClientImpl::enqueueRequest(const PendingRequestPtr &pending)
     pending->bufferPosition =
         requestsBuffer_.insert(requestsBuffer_.end(), pending);
     requestsBufferSize_.fetch_add(1, std::memory_order_relaxed);
-    startTimeout(pending, timeouts_.connectTimeout, ReqResult::ConnectTimeout);
+    startTimeout(pending, timeouts_.connectTimeout, TimeoutKind::Connect);
 }
 
 void HttpClientImpl::removeBufferedRequest(const PendingRequestPtr &pending)
@@ -502,16 +502,23 @@ void HttpClientImpl::removeBufferedRequest(const PendingRequestPtr &pending)
     requestsBufferSize_.fetch_sub(1, std::memory_order_relaxed);
 }
 
-void HttpClientImpl::failBufferedRequest(PendingRequestPtr pending,
-                                         ReqResult result)
+void HttpClientImpl::expireBufferedRequest(const PendingRequestPtr &pending,
+                                           TimeoutKind kind)
 {
     removeBufferedRequest(pending);
     outstandingRequests_.fetch_sub(1, std::memory_order_relaxed);
-    if (proxy_ && tcpClientPtr_ && requestsBuffer_.empty() &&
+    // A direct request using the legacy total timeout can reuse a pending
+    // handshake. An expired connect budget lets the next caller start afresh.
+    if (tcpClientPtr_ && requestsBuffer_.empty() &&
         pipeliningCallbacks_.empty() &&
-        ((usesTunnel() && !tunnelReady_) || !tcpClientPtr_->connection()))
-        tcpClientPtr_.reset();
-    pending->complete(result, nullptr);
+        (kind == TimeoutKind::Connect || proxy_))
+    {
+        auto connPtr = tcpClientPtr_->connection();
+        if (!connPtr || !connPtr->hasContext() ||
+            (usesTunnel() && !tunnelReady_))
+            tcpClientPtr_.reset();
+    }
+    pending->complete(ReqResult::Timeout, nullptr);
 }
 
 static bool isValidIpAddr(const trantor::InetAddress &addr)
@@ -545,7 +552,7 @@ void HttpClientImpl::sendRequestInLoop(const drogon::HttpRequestPtr &req,
     loop_->assertInLoopThread();
     auto pending = std::make_shared<PendingRequest>(PendingRequest{
         req, std::move(callback), shared_from_this(), requestsBuffer_.end()});
-    startTimeout(pending, timeout, ReqResult::Timeout);
+    startTimeout(pending, timeout, TimeoutKind::Total);
     for (const auto &header : headers_)
     {
         if (proxy_ && header.first == "proxy-authorization")
@@ -699,9 +706,7 @@ void HttpClientImpl::sendReq(const trantor::TcpConnectionPtr &connPtr,
     // The caller may reuse and change the request after a timeout.
     pending->isHead = implPtr->method() == Head;
     pipeliningCallbacks_.push(pending);
-    startTimeout(pending,
-                 timeouts_.responseTimeout,
-                 ReqResult::ResponseTimeout);
+    startTimeout(pending, timeouts_.responseTimeout, TimeoutKind::Response);
     connPtr->send(std::move(buffer));
 }
 

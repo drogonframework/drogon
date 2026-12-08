@@ -166,11 +166,19 @@ class HttpClientImpl final : public HttpClient,
         void complete(ReqResult result, const HttpResponsePtr &response);
     };
 
+    enum class TimeoutKind
+    {
+        Total,
+        Connect,
+        Response
+    };
+
     void startTimeout(const PendingRequestPtr &pending,
                       double seconds,
-                      ReqResult result);
+                      TimeoutKind kind);
     void enqueueRequest(const PendingRequestPtr &pending);
-    void failBufferedRequest(PendingRequestPtr pending, ReqResult result);
+    void expireBufferedRequest(const PendingRequestPtr &pending,
+                               TimeoutKind kind);
     void removeBufferedRequest(const PendingRequestPtr &pending);
 
     struct Proxy
