@@ -28,6 +28,9 @@
 #ifdef USE_BROTLI
 #include <brotli/decode.h>
 #endif
+#ifdef USE_ZSTD
+#include <zstd.h>
+#endif
 
 using namespace drogon;
 
@@ -929,6 +932,20 @@ StreamDecompressStatus HttpRequestImpl::decompressBody()
         return status;
     }
 #endif
+#ifdef USE_ZSTD
+    else if (contentEncoding == "zstd")
+    {
+        removeHeaderBy("content-encoding");
+        auto status = decompressBodyZstd();
+        if (status == StreamDecompressStatus::Ok)
+        {
+            const auto length = bodyLength();
+            addHeader("content-length", std::to_string(length));
+            contentLengthHeaderValue_ = length;
+        }
+        return status;
+    }
+#endif
     else if (contentEncoding == "gzip")
     {
         removeHeaderBy("content-encoding");
@@ -1013,6 +1030,84 @@ StreamDecompressStatus HttpRequestImpl::decompressBodyBrotli() noexcept
         }
     }
     BrotliDecoderDestroyInstance(s);
+    return status;
+}
+#endif
+
+#ifdef USE_ZSTD
+StreamDecompressStatus HttpRequestImpl::decompressBodyZstd() noexcept
+{
+    std::unique_ptr<CacheFile> cacheFileHolder;
+    std::string contentHolder;
+    std::string_view compressed;
+    if (cacheFilePtr_)
+    {
+        cacheFileHolder = std::move(cacheFilePtr_);
+        compressed = cacheFileHolder->getStringView();
+    }
+    else
+    {
+        contentHolder = std::move(content_);
+        compressed = contentHolder;
+    }
+
+    setBody("");
+    const size_t maxBodySize =
+        HttpAppFrameworkImpl::instance().getClientMaxBodySize();
+
+    auto stream = ZSTD_createDStream();
+    if (!stream)
+    {
+        return StreamDecompressStatus::DecompressError;
+    }
+    // RFC 9659: a frame with a window larger than 8 MB is rejected, so
+    // that a small body can't make the decoder allocate a huge window.
+    ZSTD_DCtx_setParameter(stream, ZSTD_d_windowLogMax, 23);
+
+    std::string decompressed(ZSTD_DStreamOutSize(), 0);
+    ZSTD_inBuffer input = {compressed.data(), compressed.size(), 0};
+    size_t totalOut{0};
+    StreamDecompressStatus status = StreamDecompressStatus::Ok;
+    while (true)
+    {
+        ZSTD_outBuffer output = {decompressed.data(), decompressed.size(), 0};
+        // 0 at the end of a frame, otherwise a hint for the next input
+        // size, or an error code
+        const size_t result = ZSTD_decompressStream(stream, &output, &input);
+        if (ZSTD_isError(result))
+        {
+            status = StreamDecompressStatus::DecompressError;
+            break;
+        }
+        totalOut += output.pos;
+        if (totalOut > maxBodySize)
+        {
+            status = StreamDecompressStatus::TooLarge;
+            break;
+        }
+        appendToBody(decompressed.data(), output.pos);
+        if (input.pos < input.size)
+        {
+            // More input: the rest of this frame, or another frame
+            continue;
+        }
+        if (result == 0)
+        {
+            break;
+        }
+        if (output.pos < output.size)
+        {
+            // The input ended in the middle of a frame
+            status = StreamDecompressStatus::DecompressError;
+            break;
+        }
+        // The output buffer was full: the decoder may hold more data
+    }
+    ZSTD_freeDStream(stream);
+    if (status != StreamDecompressStatus::Ok)
+    {
+        setBody("");
+    }
     return status;
 }
 #endif

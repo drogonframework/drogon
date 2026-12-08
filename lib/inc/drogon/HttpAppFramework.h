@@ -1161,6 +1161,27 @@ class DROGON_EXPORT HttpAppFramework : public trantor::NonCopyable
     /// Return true if brotli is enabled.
     virtual bool isBrotliEnabled() const = 0;
 
+    /// Enable zstd compression.
+    /**
+     * @param useZstd if the parameter is true, use zstd to compress the
+     * response body's content;
+     * The default value is false.
+     *
+     * @note
+     * This operation can be performed by an option in the configuration file.
+     * After zstd is enabled, zstd is used under the following conditions:
+     * 1. The content type of response is not a binary type.
+     * 2. The content length is bigger than 1024 bytes.
+     * 3. The request accepts zstd, and brotli is disabled or the request
+     * doesn't accept it: brotli is tried first, then zstd, then gzip.
+     * Drogon must be built with the zstd library, otherwise the option does
+     * nothing.
+     */
+    virtual HttpAppFramework &enableZstd(bool useZstd) = 0;
+
+    /// Return true if zstd is enabled.
+    virtual bool isZstdEnabled() const = 0;
+
     /// Set the time in which the static file response is cached in memory.
     /**
      * @param cacheTime in seconds. 0 means always cached, negative means no

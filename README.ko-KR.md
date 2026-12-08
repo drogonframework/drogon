@@ -221,6 +221,7 @@ Drogon은 여러 빌드 옵션을 제공합니다. cmake 명령줄, cmake 파일
 | BUILD_SHARED_LIBS | drogon을 공유 라이브러리로 빌드 | OFF |
 | BUILD_DOC | Doxygen 문서 빌드 | OFF |
 | BUILD_BROTLI | Brotli 빌드 | ON |
+| BUILD_ZSTD | Zstandard 빌드 | ON |
 | BUILD_YAML_CONFIG | YAML 설정 빌드 | ON |
 | USE_SUBMODULE | trantor를 서브모듈로 사용 | ON |
 

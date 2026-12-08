@@ -81,7 +81,7 @@ jobs:
       - name: Install dependencies
         # Already installed: brotli, zlib, lz4, sqlite3
         run: |
-          brew install ninja jsoncpp mariadb hiredis redis spdlog postgresql@17
+          brew install ninja jsoncpp mariadb hiredis redis spdlog postgresql@17 zstd
           echo "PostgreSQL_ROOT=$(brew --prefix postgresql@17)" >> "$GITHUB_ENV"
           echo "$(brew --prefix postgresql@17)/bin" >> "$GITHUB_PATH"
 
@@ -201,7 +201,7 @@ jobs:
           sudo apt update
           # These aren't available or don't work well in vcpkg
           sudo apt-get install -y libjsoncpp-dev uuid-dev libssl-dev zlib1g-dev libsqlite3-dev
-          sudo apt-get install -y ninja-build libbrotli-dev
+          sudo apt-get install -y ninja-build libbrotli-dev libzstd-dev
           sudo apt-get install -y libspdlog-dev
 
       - name: Install postgresql

@@ -221,6 +221,7 @@ Drogon provides some building options, you can enable or disable them by setting
 | BUILD_SHARED_LIBS | Build drogon as a shared lib | OFF |
 | BUILD_DOC | Build Doxygen documentation | OFF |
 | BUILD_BROTLI | Build Brotli | ON |
+| BUILD_ZSTD | Build Zstandard | ON |
 | BUILD_YAML_CONFIG | Build yaml config | ON |
 | USE_SUBMODULE | Use trantor as a submodule | ON |
 

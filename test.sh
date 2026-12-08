@@ -137,6 +137,7 @@ function do_integration_test()
     update_config_line "relaunch_on_error" "false" config.example.json
     update_config_line "number_of_threads" "1" config.example.json
     update_config_line "use_brotli" "true" config.example.json
+    update_config_line "use_zstd" "true" config.example.json
 
     if [ "$1" = "stream_mode" ]; then
         update_config_line "enable_request_stream" "true" config.example.json

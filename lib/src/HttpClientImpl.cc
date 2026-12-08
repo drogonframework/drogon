@@ -748,6 +748,12 @@ bool HttpClientImpl::handleResponse(
         resp->brDecompress();
     }
 #endif
+#ifdef USE_ZSTD
+    else if (coding == "zstd")
+    {
+        resp->zstdDecompress();
+    }
+#endif
     auto cb = std::move(reqAndCb);
     pipeliningCallbacks_.pop();
     outstandingRequests_.fetch_sub(1, std::memory_order_relaxed);

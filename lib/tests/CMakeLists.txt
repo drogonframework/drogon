@@ -46,6 +46,10 @@ if(Brotli_FOUND)
   set(UNITTEST_SOURCES ${UNITTEST_SOURCES} unittests/BrotliTest.cc)
 endif()
 
+if(ZSTD_FOUND)
+  set(UNITTEST_SOURCES ${UNITTEST_SOURCES} unittests/ZstdTest.cc)
+endif()
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "MSVC" AND BUILD_SHARED_LIBS)
   set(UNITTEST_SOURCES ${UNITTEST_SOURCES} ../src/HttpUtils.cc)
   # HttpUtils.cc supplies private helpers to the tests. It also defines public

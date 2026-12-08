@@ -12,6 +12,7 @@ option(BUILD_SHARED_LIBS "Build drogon as a shared lib" OFF)
 option(DROGON_USE_BOOST_UUID "Use Boost.UUID instead of the OS uuid library" OFF)
 option(BUILD_DOC "Build Doxygen documentation" OFF)
 option(BUILD_BROTLI "Build Brotli" ON)
+option(BUILD_ZSTD "Build Zstandard" ON)
 option(BUILD_YAML_CONFIG "Build yaml config" ON)
 option(USE_SUBMODULE "Use trantor as a submodule" ON)
 option(USE_STATIC_LIBS_ONLY "Use only static libraries as dependencies" OFF)
@@ -276,6 +277,15 @@ if (BUILD_BROTLI)
         target_link_libraries(${PROJECT_NAME} PRIVATE Brotli_lib)
     endif (Brotli_FOUND)
 endif (BUILD_BROTLI)
+
+if (BUILD_ZSTD)
+    find_package(ZSTD)
+    if (ZSTD_FOUND)
+        message(STATUS "Zstd found")
+        add_definitions(-DUSE_ZSTD)
+        target_link_libraries(${PROJECT_NAME} PRIVATE ZSTD_lib)
+    endif (ZSTD_FOUND)
+endif (BUILD_ZSTD)
 
 set(DROGON_SOURCES
     lib/src/AOPAdvice.cc
@@ -851,6 +861,7 @@ install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules/FindMySQL.cmake"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules/Findpg.cmake"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules/FindBrotli.cmake"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules/FindZSTD.cmake"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules/Findcoz-profiler.cmake"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules/FindHiredis.cmake"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules/FindFilesystem.cmake"
