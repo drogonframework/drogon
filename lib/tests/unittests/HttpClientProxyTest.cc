@@ -370,6 +370,55 @@ DROGON_TEST(HttpClientProxyTimesOutDuringTunnelSetup)
     CHECK(client->requestsBufferSize() == 0);
 }
 
+DROGON_TEST(HttpClientProxyConnectTimeoutStartsANewTunnelOnRetry)
+{
+    if (!drogon::utils::supportsTls())
+        return;
+
+    TcpConnectionPtr firstConnection;
+    std::atomic<size_t> attempts{0};
+    LocalServer proxy(
+        [TEST_CTX,
+         &firstConnection,
+         &attempts](const TcpConnectionPtr &connection, MsgBuffer *buffer) {
+            const auto headers = takeHeaders(buffer);
+            if (headers.empty())
+                return;
+            CHECK(headers.find("CONNECT origin.invalid:443 ") == 0);
+            ++attempts;
+            if (!firstConnection)
+            {
+                firstConnection = connection;
+                return;  // Hold the first CONNECT open until the deadline.
+            }
+            CHECK(connection != firstConnection);
+            connection->send("HTTP/1.1 403 Forbidden\r\n\r\n");
+        });
+    auto client =
+        HttpClient::newHttpClientWithProxy("https://origin.invalid",
+                                           proxy.url(),
+                                           HttpClient::Timeouts{0.2, 0.05});
+
+    std::atomic<size_t> calls{0};
+    std::promise<ReqResult> expired;
+    client->sendRequest(
+        HttpRequest::newHttpRequest(),
+        [TEST_CTX, &calls, &expired](ReqResult result,
+                                     const HttpResponsePtr &response) {
+            CHECK(response == nullptr);
+            if (++calls == 1)
+                expired.set_value(result);
+        },
+        5.0);
+    CHECK(expired.get_future().get() == ReqResult::Timeout);
+    CHECK(client->outstandingRequests() == 0);
+    CHECK(client->requestsBufferSize() == 0);
+
+    CHECK(send(client).get().first == ReqResult::BadResponse);
+    CHECK(attempts.load() == 2);
+    CHECK(calls.load() == 1);
+}
+
 DROGON_TEST(HttpClientProxyRecoversFromTunnelFailure)
 {
     std::atomic<size_t> attempts{0};
