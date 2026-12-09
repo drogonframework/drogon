@@ -934,6 +934,11 @@ static std::size_t chunkingCallback(
     auto nHeaderSize = neededDigits(nSize) + 2;
     auto nDataSize =
         cbParams->dataCallback(pBuffer + nHeaderSize, nSize - nHeaderSize - 2);
+    if (nDataSize == trantor::kStreamPending)
+    {
+        // No data yet: no chunk, trantor calls again later
+        return nDataSize;
+    }
     if (nDataSize == 0)
     {
         // Terminal chunk + cr/lf
