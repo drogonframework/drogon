@@ -20,6 +20,9 @@
 #include <brotli/decode.h>
 #include <brotli/encode.h>
 #endif
+#ifdef USE_ZSTD
+#include <zstd.h>
+#endif
 #ifdef _WIN32
 #include <rpc.h>
 #include <direct.h>
@@ -1347,6 +1350,85 @@ std::string brotliDecompress(const char * /*data*/, const size_t /*ndata*/)
 {
     LOG_ERROR << "If you do not have the brotli package installed, you cannot "
                  "use brotliDecompress()";
+    abort();
+}
+#endif
+
+#ifdef USE_ZSTD
+std::string zstdCompress(const char *data, const size_t ndata)
+{
+    std::string ret;
+    if (ndata == 0)
+        return ret;
+    ret.resize(ZSTD_compressBound(ndata));
+    // Level 3 is the default of zstd. Its window is 2 MB at most, within
+    // the 8 MB that RFC 9659 allows for the zstd content encoding.
+    auto r = ZSTD_compress(ret.data(), ret.size(), data, ndata, 3);
+    if (ZSTD_isError(r))
+        ret.resize(0);
+    else
+        ret.resize(r);
+    return ret;
+}
+
+std::string zstdDecompress(const char *data, const size_t ndata)
+{
+    if (ndata == 0)
+        return std::string(data, ndata);
+
+    auto stream = ZSTD_createDStream();
+    if (!stream)
+        return std::string();
+    // RFC 9659: reject frames with a window larger than 8 MB
+    ZSTD_DCtx_setParameter(stream, ZSTD_d_windowLogMax, 23);
+
+    std::string decompressed;
+    std::string buffer(ZSTD_DStreamOutSize(), 0);
+    ZSTD_inBuffer input = {data, ndata, 0};
+    while (true)
+    {
+        ZSTD_outBuffer output = {buffer.data(), buffer.size(), 0};
+        // 0 at the end of a frame, otherwise a hint for the next input
+        // size, or an error code
+        const size_t result = ZSTD_decompressStream(stream, &output, &input);
+        if (ZSTD_isError(result))
+        {
+            decompressed.resize(0);
+            break;
+        }
+        decompressed.append(buffer.data(), output.pos);
+        if (input.pos < input.size)
+        {
+            // More input: the rest of this frame, or another frame
+            continue;
+        }
+        if (result == 0)
+        {
+            break;
+        }
+        if (output.pos < output.size)
+        {
+            // The input ended in the middle of a frame
+            decompressed.resize(0);
+            break;
+        }
+        // The output buffer was full: the decoder may hold more data
+    }
+    ZSTD_freeDStream(stream);
+    return decompressed;
+}
+#else
+std::string zstdCompress(const char * /*data*/, const size_t /*ndata*/)
+{
+    LOG_ERROR << "If you do not have the zstd package installed, you cannot "
+                 "use zstdCompress()";
+    abort();
+}
+
+std::string zstdDecompress(const char * /*data*/, const size_t /*ndata*/)
+{
+    LOG_ERROR << "If you do not have the zstd package installed, you cannot "
+                 "use zstdDecompress()";
     abort();
 }
 #endif

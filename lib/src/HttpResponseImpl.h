@@ -476,6 +476,20 @@ class DROGON_EXPORT HttpResponseImpl : public HttpResponse
         }
     }
 #endif
+#ifdef USE_ZSTD
+    void zstdDecompress()
+    {
+        if (bodyPtr_)
+        {
+            auto decompressed =
+                utils::zstdDecompress(bodyPtr_->data(), bodyPtr_->length());
+            removeHeaderBy("content-encoding");
+            bodyPtr_ = std::make_shared<HttpMessageStringBody>(
+                std::move(decompressed));
+            addHeader("content-length", std::to_string(bodyPtr_->length()));
+        }
+    }
+#endif
     ~HttpResponseImpl() override = default;
 
   protected:

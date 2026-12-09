@@ -132,6 +132,19 @@ void doTest(const HttpClientPtr &client, std::shared_ptr<test::Case> TEST_CTX)
                             CHECK(resp->getBody().length() == 4994UL);
                         });
 #endif
+/// Test zstd
+#ifdef USE_ZSTD
+    req = HttpRequest::newHttpRequest();
+    req->setMethod(drogon::Get);
+    req->addHeader("accept-encoding", "zstd");
+    req->setPath("/api/v1/apitest/get/111");
+    client->sendRequest(req,
+                        [req, TEST_CTX](ReqResult result,
+                                        const HttpResponsePtr &resp) {
+                            REQUIRE(result == ReqResult::Ok);
+                            CHECK(resp->getBody().length() == 4994UL);
+                        });
+#endif
     /// Post json
     Json::Value json;
     json["request"] = "json";
@@ -1069,6 +1082,45 @@ void doTest(const HttpClientPtr &client, std::shared_ptr<test::Case> TEST_CTX)
                             CHECK(resp->getStatusCode() == k200OK);
                             CHECK(resp->body() == largeString);
                         });
+#endif
+
+#ifdef USE_ZSTD
+    // Post compressed data
+    req = HttpRequest::newHttpRequest();
+    req->setPath("/api/v1/ApiTest/echoBody");
+    req->addHeader("Content-Encoding", "zstd");
+    req->setMethod(drogon::Post);
+    req->setBody(utils::zstdCompress(deadbeef.c_str(), deadbeef.size()));
+    client->sendRequest(req,
+                        [deadbeef, TEST_CTX](ReqResult result,
+                                             const HttpResponsePtr &resp) {
+                            REQUIRE(result == ReqResult::Ok);
+                            CHECK(resp->getStatusCode() == k200OK);
+                            CHECK(resp->body() == deadbeef);
+                        });
+    req = HttpRequest::newHttpRequest();
+    req->setPath("/api/v1/ApiTest/echoBody");
+    req->addHeader("Content-Encoding", "zstd");
+    req->setMethod(drogon::Post);
+    req->setBody(utils::zstdCompress(largeString.c_str(), largeString.size()));
+    client->sendRequest(req,
+                        [largeString, TEST_CTX](ReqResult result,
+                                                const HttpResponsePtr &resp) {
+                            REQUIRE(result == ReqResult::Ok);
+                            CHECK(resp->getStatusCode() == k200OK);
+                            CHECK(resp->body() == largeString);
+                        });
+    // Post data that is not a zstd frame
+    req = HttpRequest::newHttpRequest();
+    req->setPath("/api/v1/ApiTest/echoBody");
+    req->addHeader("Content-Encoding", "zstd");
+    req->setMethod(drogon::Post);
+    req->setBody(deadbeef);
+    client->sendRequest(
+        req, [TEST_CTX](ReqResult result, const HttpResponsePtr &resp) {
+            REQUIRE(result == ReqResult::Ok);
+            CHECK(resp->getStatusCode() == k422UnprocessableEntity);
+        });
 #endif
 
     // Test middleware
