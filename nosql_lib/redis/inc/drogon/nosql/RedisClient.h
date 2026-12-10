@@ -114,7 +114,12 @@ class DROGON_EXPORT RedisClient
      * @note When a redis reply with REDIS_REPLY_ERROR code is received, this
      * callback is called.
      * @param command The command to be executed. the command string can contain
-     * some placeholders for parameters, such as '%s', '%d', etc.
+     * some placeholders for parameters, such as '%s', '%d', etc. Literal
+     * arguments may be grouped with single or double quotes, in which case
+     * embedded spaces do not split the argument and the quote characters
+     * are removed; a backslash escapes the next character inside double
+     * quotes. For example, "EVAL \"redis.call('GET', KEYS[1])\" 1 key"
+     * sends the script as a single argument.
      * @param ... The command parameters.
      * For example:
      * @code
@@ -136,7 +141,12 @@ class DROGON_EXPORT RedisClient
      * @param processFunc Function to extract data from redis result.
      * received successfully.
      * @param command The command to be executed. the command string can contain
-     * some placeholders for parameters, such as '%s', '%d', etc.
+     * some placeholders for parameters, such as '%s', '%d', etc. Literal
+     * arguments may be grouped with single or double quotes, in which case
+     * embedded spaces do not split the argument and the quote characters
+     * are removed; a backslash escapes the next character inside double
+     * quotes. For example, "EVAL \"redis.call('GET', KEYS[1])\" 1 key"
+     * sends the script as a single argument.
      * @param ... The command parameters.
      * @return Returns the same value as process callback.
      * For example:

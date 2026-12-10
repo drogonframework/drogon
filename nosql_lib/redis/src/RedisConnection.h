@@ -26,8 +26,11 @@
 #include <hiredis/hiredis.h>
 #include <memory>
 #include <queue>
+#include <vector>
 
 #include "SubscribeContext.h"
+#include <cstdio>
+#include <string_view>
 
 namespace drogon
 {
@@ -73,20 +76,408 @@ class RedisConnection : public trantor::NonCopyable,
         idleCallback_ = callback;
     }
 
+    // Split a command template into arguments, honouring single and
+    // double quotes. Inside double quotes a backslash escapes the next
+    // character (so \" yields a literal quote); inside single quotes a
+    // backslash is kept verbatim, mirroring redis-cli. Quote characters
+    // themselves are removed. This mirrors the splitting redis-cli
+    // performs, and fixes commands such as
+    // EVAL "redis.call('SET', KEYS[1], 1)" 1 aaa, whose quoted script
+    // hiredis would otherwise split on every embedded space.
+    static std::vector<std::string> splitCommand(const std::string &command)
+    {
+        std::vector<std::string> args;
+        std::string current;
+        bool inArg = false;
+        enum class Quote
+        {
+            kNone,
+            kSingle,
+            kDouble
+        } quote = Quote::kNone;
+        for (size_t i = 0; i < command.size(); ++i)
+        {
+            const char c = command[i];
+            if (quote == Quote::kDouble && c == '\\' && i + 1 < command.size())
+            {
+                current.push_back(command[++i]);
+                continue;
+            }
+            if (c == '"' && quote != Quote::kSingle)
+            {
+                quote = quote == Quote::kDouble ? Quote::kNone : Quote::kDouble;
+                inArg = true;
+                continue;
+            }
+            if (c == '\'' && quote != Quote::kDouble)
+            {
+                quote = quote == Quote::kSingle ? Quote::kNone : Quote::kSingle;
+                inArg = true;
+                continue;
+            }
+            if ((c == ' ' || c == '\t' || c == '\r' || c == '\n') &&
+                quote == Quote::kNone)
+            {
+                if (inArg)
+                {
+                    args.push_back(std::move(current));
+                    current.clear();
+                    inArg = false;
+                }
+                continue;
+            }
+            current.push_back(c);
+            inArg = true;
+        }
+        if (quote != Quote::kNone)
+        {
+            throw RedisException(RedisErrorCode::kInternalError,
+                                 "Unmatched quote in redis command");
+        }
+        if (inArg)
+        {
+            args.push_back(std::move(current));
+        }
+        return args;
+    }
+
+    // Format a command template with its variadic arguments into a RESP
+    // encoded command. Placeholders (%s, %d, %b, ...) are substituted
+    // hiredis-style; the remaining literal text is split into arguments
+    // honouring quotes (see splitCommand). Formatted values are inserted
+    // verbatim as single arguments and are never re-split.
     static std::string getFormattedCommand(const std::string &command,
                                            va_list ap) noexcept(false)
     {
+        // Fast path: no placeholder, hand the template to hiredis as
+        // before unless it contains a quote. hiredis splits on spaces
+        // only, so a quoted argument would be broken apart.
+        if (command.find('%') == std::string::npos &&
+            command.find('"') == std::string::npos &&
+            command.find('\'') == std::string::npos)
+        {
+            char *cmd{nullptr};
+            auto len = redisvFormatCommand(&cmd, command.c_str(), ap);
+            if (len == -1)
+            {
+                throw RedisException(RedisErrorCode::kInternalError,
+                                     "Out of memory");
+            }
+            else if (len == -2)
+            {
+                throw RedisException(RedisErrorCode::kInternalError,
+                                     "Invalid format string");
+            }
+            else if (len <= 0)
+            {
+                throw RedisException(RedisErrorCode::kInternalError,
+                                     "Unknown format error");
+            }
+            std::string fullCommand{cmd, static_cast<size_t>(len)};
+            redisFreeCommand(cmd);
+            return fullCommand;
+        }
+        // General path: expand placeholders one by one. Each literal run
+        // between placeholders is split honouring quotes; a quoted run
+        // may span a placeholder, in which case it merges with the
+        // substituted value into a single argument -- so the quote state
+        // is carried across the whole template. The expanded arguments
+        // are then encoded as RESP with redisFormatCommandArgv.
+        //
+        // Placeholder consumption mirrors hiredis redisvFormatCommand:
+        // %s takes a const char *, %b takes (const char *, size_t),
+        // integer conversions take int/unsigned int/long/long long
+        // according to their length modifier (hh/h promote to int) and
+        // floating conversions take a double. The literal format of
+        // each numeric placeholder (flags, width, precision) is kept
+        // and fed to snprintf.
+        std::vector<std::string> args;
+        std::string current;
+        bool inArg = false;
+        auto flushArg = [&]() {
+            if (inArg)
+            {
+                args.push_back(std::move(current));
+                current.clear();
+                inArg = false;
+            }
+        };
+        auto appendText = [&](const std::string &text) {
+            current += text;
+            inArg = true;
+        };
+        enum class Quote
+        {
+            kNone,
+            kSingle,
+            kDouble
+        } quote = Quote::kNone;
+        auto pushValue = [&](const std::string &text) {
+            // A placeholder joins the argument being built when it is
+            // quoted or glued to adjacent literal text (hiredis
+            // behaviour: "x%sy" is one argument, "%s %s" is two);
+            // otherwise it forms an argument of its own, even when
+            // the value is empty.
+            if (quote != Quote::kNone || inArg)
+            {
+                appendText(text);
+            }
+            else
+            {
+                args.push_back(text);
+            }
+        };
+        size_t i = 0;
+        while (i < command.size())
+        {
+            const char c = command[i];
+            if (c == '%' && i + 1 < command.size())
+            {
+                const char spec = command[i + 1];
+                if (spec == '%')
+                {
+                    appendText("%");
+                    i += 2;
+                    continue;
+                }
+                if (spec == 's' || spec == 'b')
+                {
+                    const char *str = va_arg(ap, const char *);
+                    if (spec == 's')
+                    {
+                        pushValue(str ? str : "");
+                    }
+                    else
+                    {
+                        const size_t len = va_arg(ap, size_t);
+                        pushValue(str ? std::string(str, len) : "");
+                    }
+                    i += 2;
+                    continue;
+                }
+                // Numeric placeholder: flags, width and precision are
+                // validated the way hiredis validates them.
+                size_t j = i + 1;
+                while (j < command.size() &&
+                       (command[j] == '#' || command[j] == '0' ||
+                        command[j] == '-' || command[j] == '+' ||
+                        command[j] == ' '))
+                {
+                    ++j;
+                }
+                while (j < command.size() && command[j] >= '0' &&
+                       command[j] <= '9')
+                {
+                    ++j;
+                }
+                if (j < command.size() && command[j] == '.')
+                {
+                    ++j;
+                    while (j < command.size() && command[j] >= '0' &&
+                           command[j] <= '9')
+                    {
+                        ++j;
+                    }
+                }
+                if (j >= command.size())
+                {
+                    throw RedisException(RedisErrorCode::kInternalError,
+                                         "Invalid format string");
+                }
+                static constexpr char kIntSpecs[] = "diouxX";
+                const bool isInt = std::string_view(kIntSpecs).find(
+                                       command[j]) != std::string_view::npos;
+                const bool isFloat =
+                    std::string_view("eEfFgGaA").find(command[j]) !=
+                    std::string_view::npos;
+                if (!isInt && !isFloat)
+                {
+                    throw RedisException(RedisErrorCode::kInternalError,
+                                         "Invalid format string");
+                }
+                // Parse the length modifier the way hiredis does: hh
+                // and h promote to int, l is long, ll is long long;
+                // anything else consumes an int (or a double).
+                enum class Len
+                {
+                    kNone,
+                    kShort,
+                    kLong,
+                    kLongLong
+                } lenKind = Len::kNone;
+                size_t convPos = j;
+                if (isInt && convPos + 1 < command.size() &&
+                    command[convPos] == 'h' && command[convPos + 1] == 'h')
+                {
+                    lenKind = Len::kShort;
+                    convPos += 2;
+                }
+                else if (isInt && convPos < command.size() &&
+                         command[convPos] == 'h')
+                {
+                    lenKind = Len::kShort;
+                    convPos += 1;
+                }
+                else if (isInt && convPos + 1 < command.size() &&
+                         command[convPos] == 'l' && command[convPos + 1] == 'l')
+                {
+                    lenKind = Len::kLongLong;
+                    convPos += 2;
+                }
+                else if (isInt && convPos < command.size() &&
+                         command[convPos] == 'l')
+                {
+                    lenKind = Len::kLong;
+                    convPos += 1;
+                }
+                const char conv =
+                    convPos < command.size() ? command[convPos] : '\0';
+                const bool okConv =
+                    (isInt && std::string_view(kIntSpecs).find(conv) !=
+                                  std::string_view::npos) ||
+                    (isFloat && convPos == j &&
+                     std::string_view("eEfFgGaA").find(conv) !=
+                         std::string_view::npos);
+                if (!okConv)
+                {
+                    throw RedisException(RedisErrorCode::kInternalError,
+                                         "Invalid format string");
+                }
+                const std::string fmt = command.substr(i, convPos + 1 - i);
+                char buffer[128];
+                int produced = -1;
+                if (isFloat)
+                {
+                    const double v = va_arg(ap, double);
+                    produced =
+                        std::snprintf(buffer, sizeof(buffer), fmt.c_str(), v);
+                }
+                else if (conv == 'd' || conv == 'i')
+                {
+                    if (lenKind == Len::kLongLong)
+                    {
+                        const long long v = va_arg(ap, long long);
+                        produced = std::snprintf(buffer,
+                                                 sizeof(buffer),
+                                                 fmt.c_str(),
+                                                 v);
+                    }
+                    else if (lenKind == Len::kLong)
+                    {
+                        const long v = va_arg(ap, long);
+                        produced = std::snprintf(buffer,
+                                                 sizeof(buffer),
+                                                 fmt.c_str(),
+                                                 v);
+                    }
+                    else
+                    {
+                        const int v = va_arg(ap, int);
+                        produced = std::snprintf(buffer,
+                                                 sizeof(buffer),
+                                                 fmt.c_str(),
+                                                 v);
+                    }
+                }
+                else
+                {
+                    if (lenKind == Len::kLongLong)
+                    {
+                        const unsigned long long v =
+                            va_arg(ap, unsigned long long);
+                        produced = std::snprintf(buffer,
+                                                 sizeof(buffer),
+                                                 fmt.c_str(),
+                                                 v);
+                    }
+                    else if (lenKind == Len::kLong)
+                    {
+                        const unsigned long v = va_arg(ap, unsigned long);
+                        produced = std::snprintf(buffer,
+                                                 sizeof(buffer),
+                                                 fmt.c_str(),
+                                                 v);
+                    }
+                    else
+                    {
+                        const unsigned int v = va_arg(ap, unsigned int);
+                        produced = std::snprintf(buffer,
+                                                 sizeof(buffer),
+                                                 fmt.c_str(),
+                                                 v);
+                    }
+                }
+                if (produced < 0 ||
+                    static_cast<size_t>(produced) >= sizeof(buffer))
+                {
+                    throw RedisException(RedisErrorCode::kInternalError,
+                                         "Unknown format error");
+                }
+                pushValue(buffer);
+                i = convPos + 1;
+                continue;
+            }
+            if (quote == Quote::kDouble && c == '\\' && i + 1 < command.size())
+            {
+                current.push_back(command[++i]);
+                inArg = true;
+                ++i;
+                continue;
+            }
+            if (c == '"' && quote != Quote::kSingle)
+            {
+                quote = quote == Quote::kDouble ? Quote::kNone : Quote::kDouble;
+                inArg = true;
+                ++i;
+                continue;
+            }
+            if (c == '\'' && quote != Quote::kDouble)
+            {
+                quote = quote == Quote::kSingle ? Quote::kNone : Quote::kSingle;
+                inArg = true;
+                ++i;
+                continue;
+            }
+            if ((c == ' ' || c == '\t' || c == '\r' || c == '\n') &&
+                quote == Quote::kNone)
+            {
+                flushArg();
+                ++i;
+                continue;
+            }
+            current.push_back(c);
+            inArg = true;
+            ++i;
+        }
+        if (quote != Quote::kNone)
+        {
+            throw RedisException(RedisErrorCode::kInternalError,
+                                 "Unmatched quote in redis command");
+        }
+        flushArg();
+        if (args.empty())
+        {
+            throw RedisException(RedisErrorCode::kInternalError,
+                                 "Unknown format error");
+        }
+        std::vector<const char *> argv;
+        std::vector<size_t> argvlen;
+        argv.reserve(args.size());
+        argvlen.reserve(args.size());
+        for (const auto &arg : args)
+        {
+            argv.push_back(arg.data());
+            argvlen.push_back(arg.size());
+        }
         char *cmd{nullptr};
-        auto len = redisvFormatCommand(&cmd, command.c_str(), ap);
+        auto len = redisFormatCommandArgv(&cmd,
+                                          static_cast<int>(args.size()),
+                                          argv.data(),
+                                          argvlen.data());
         if (len == -1)
         {
             throw RedisException(RedisErrorCode::kInternalError,
                                  "Out of memory");
-        }
-        else if (len == -2)
-        {
-            throw RedisException(RedisErrorCode::kInternalError,
-                                 "Invalid format string");
         }
         else if (len <= 0)
         {

@@ -42,6 +42,12 @@ if(DROGON_CXX_STANDARD GREATER_EQUAL 20 AND HAS_COROUTINE)
   set(UNITTEST_SOURCES ${UNITTEST_SOURCES} unittests/CoroutineTest.cc)
 endif()
 
+# RedisConnection::getFormattedCommand needs hiredis; the test is only
+# built when Redis support is enabled.
+if(USE_REDIS)
+  set(UNITTEST_SOURCES ${UNITTEST_SOURCES} unittests/RedisCommandTest.cc)
+endif()
+
 if(Brotli_FOUND)
   set(UNITTEST_SOURCES ${UNITTEST_SOURCES} unittests/BrotliTest.cc)
 endif()
