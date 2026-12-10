@@ -30,6 +30,8 @@
 #include <iostream>
 #include <list>
 #include <set>
+#include <type_traits>
+#include <utility>
 
 namespace drogon
 {
@@ -37,6 +39,14 @@ namespace orm
 {
 namespace detail
 {
+template <typename Channel, typename = void>
+inline constexpr bool hasRemoveAfterClose = false;
+
+template <typename Channel>
+inline constexpr bool hasRemoveAfterClose<
+    Channel,
+    std::void_t<decltype(std::declval<Channel &>().removeAfterClose())>> = true;
+
 inline constexpr std::string_view pgNotNullViolationState{"23502"};
 inline constexpr std::string_view pgForeignKeyViolationState{"23503"};
 inline constexpr std::string_view pgUniqueViolationState{"23505"};
@@ -206,24 +216,41 @@ class PgConnection : public DbConnection,
 
     bool consumeInput()
     {
-        const auto events = channel_.events();
-        channel_.disableAll();
-        if (!PQconsumeInput(connectionPtr_.get()))
+        if constexpr (detail::hasRemoveAfterClose<trantor::Channel>)
         {
-            channel_.remove();
-            return false;
+            return PQconsumeInput(connectionPtr_.get()) != 0;
         }
-        channel_.updateEvents(events);
-        return true;
+        else
+        {
+            const auto events = channel_.events();
+            channel_.disableAll();
+            if (!PQconsumeInput(connectionPtr_.get()))
+            {
+                channel_.remove();
+                return false;
+            }
+            channel_.updateEvents(events);
+            return true;
+        }
     }
 
-    void removeChannel()
+    template <typename Channel>
+    void removeChannel(Channel &channel)
     {
-        if (!channel_.isNoneEvent())
+        if (channel.isNoneEvent())
         {
-            channel_.disableAll();
-            channel_.remove();
+            return;
         }
+        if constexpr (detail::hasRemoveAfterClose<Channel>)
+        {
+            if (PQsocket(connectionPtr_.get()) == -1)
+            {
+                channel.removeAfterClose();
+                return;
+            }
+        }
+        channel.disableAll();
+        channel.remove();
     }
 
     void execSqlInLoop(
