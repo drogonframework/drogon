@@ -502,6 +502,7 @@ if (BUILD_REDIS)
     find_package(Hiredis)
     if (Hiredis_FOUND)
         add_definitions(-DUSE_REDIS)
+        set(USE_REDIS TRUE)
         target_link_libraries(${PROJECT_NAME} PRIVATE Hiredis_lib)
         set(DROGON_SOURCES
             ${DROGON_SOURCES}
