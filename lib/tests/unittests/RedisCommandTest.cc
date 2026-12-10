@@ -71,9 +71,11 @@ DROGON_TEST(RedisCommandQuoting)
     CHECK((decodeResp(formatRedisCommand("echo \"\" x")) ==
            std::vector<std::string>{"echo", "", "x"}));
 
-    // Quoted and unquoted runs glue into one argument.
+    // A quote only opens at an argument boundary (hiredis parity,
+    // see maintainer review on PR #2690): mid-token quotes are
+    // literal data. This is what lets O'Reilly pass through above.
     CHECK((decodeResp(formatRedisCommand("set a\"b c\"d e")) ==
-           std::vector<std::string>{"set", "ab cd", "e"}));
+           std::vector<std::string>{"set", "a\"b", "c\"d", "e"}));
 
     // Placeholders keep working, quoted or not.
     CHECK((decodeResp(formatRedisCommand("set %s \"%s\"", "k", "v v")) ==
@@ -102,6 +104,55 @@ DROGON_TEST(RedisCommandQuoting)
     CHECK((RedisConnection::splitCommand("   ping   ") ==
            std::vector<std::string>{"ping"}));
     CHECK((RedisConnection::splitCommand("").empty()));
+
+// Maintainer regressions (PR #2690 review): hiredis semantics must
+    // be preserved for the existing formatting API.
+
+    // Adjacent placeholders merge into one argument, as hiredis does:
+    // "publish %s %s%d" is PUBLISH <channel> <message><n>, exactly as
+    // redis_subscriber_test.cc relies on.
+    CHECK((decodeResp(formatRedisCommand("publish %s %s%d",
+                                          "test_sub",
+                                          "drogon",
+                                          11)) ==
+           std::vector<std::string>{"publish", "test_sub", "drogon11"}));
+    CHECK((decodeResp(formatRedisCommand("publish %s %s%s",
+                                          "chan", "dro", "gon")) ==
+           std::vector<std::string>{"publish", "chan", "drogon"}));
+    // A placeholder glued to literal text is one argument too.
+    CHECK((decodeResp(formatRedisCommand("set %s%d", "k", 7)) ==
+           std::vector<std::string>{"set", "k7"}));
+
+    // %lld / %128d worked under hiredis and must keep working.
+    CHECK((decodeResp(formatRedisCommand("set %s %lld",
+                                          "k",
+                                          static_cast<long long>(42))) ==
+           std::vector<std::string>{"set", "k", "42"}));
+    {
+        // %128d pads to width 128 with spaces.
+        auto args = decodeResp(formatRedisCommand("set %s %128d", "k", 42));
+        REQUIRE(args.size() == 3);
+        CHECK(args[2] == std::string(126, ' ') + "42");
+    }
+    CHECK((decodeResp(formatRedisCommand("set %s %128lld",
+                                          "k",
+                                          static_cast<long long>(7))) ==
+           std::vector<std::string>{"set", "k", std::string(127, ' ') + "7"}));
+
+    // An apostrophe inside a bare unquoted argument is literal data,
+    // not a quote opener (hiredis parity): O'Reilly passes through.
+    CHECK((decodeResp(formatRedisCommand("set %s O'Reilly", "k")) ==
+           std::vector<std::string>{"set", "k", "O'Reilly"}));
+    CHECK((RedisConnection::splitCommand("set key O'Reilly") ==
+           std::vector<std::string>{"set", "key", "O'Reilly"}));
+
+    // Documented EVAL pattern (maintainer suggestion): script passed
+    // as a placeholder works even with spaces/quotes in the script,
+    // because placeholder values are never re-split.
+    CHECK((decodeResp(formatRedisCommand(
+               "EVAL %s 1 %s", "redis.call('SET', KEYS[1], 'a b')", "aaa")) ==
+           std::vector<std::string>{
+               "EVAL", "redis.call('SET', KEYS[1], 'a b')", "1", "aaa"}));
 
     // Unterminated quotes are rejected instead of silently mangling
     // the command.

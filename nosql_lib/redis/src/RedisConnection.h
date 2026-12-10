@@ -103,13 +103,15 @@ class RedisConnection : public trantor::NonCopyable,
                 current.push_back(command[++i]);
                 continue;
             }
-            if (c == '"' && quote != Quote::kSingle)
+            if (c == '"' && quote != Quote::kSingle &&
+                (quote == Quote::kDouble || !inArg))
             {
                 quote = quote == Quote::kDouble ? Quote::kNone : Quote::kDouble;
                 inArg = true;
                 continue;
             }
-            if (c == '\'' && quote != Quote::kDouble)
+            if (c == '\'' && quote != Quote::kDouble &&
+                (quote == Quote::kSingle || !inArg))
             {
                 quote = quote == Quote::kSingle ? Quote::kNone : Quote::kSingle;
                 inArg = true;
@@ -213,18 +215,20 @@ class RedisConnection : public trantor::NonCopyable,
             kDouble
         } quote = Quote::kNone;
         auto pushValue = [&](const std::string &text) {
-            // A placeholder joins the argument being built when it is
-            // quoted or glued to adjacent literal text (hiredis
-            // behaviour: "x%sy" is one argument, "%s %s" is two);
-            // otherwise it forms an argument of its own, even when
-            // the value is empty.
-            if (quote != Quote::kNone || inArg)
+            // hiredis appends every placeholder to the current
+            // argument and only a literal space ends it, so adjacent
+            // placeholders merge into ONE argument ("%s %s%d" has two
+            // arguments) and a placeholder glued to literal text is
+            // part of that argument. Keep inArg set so a following
+            // placeholder merges too.
+            if (inArg)
             {
                 appendText(text);
             }
             else
             {
-                args.push_back(text);
+                current = text;
+                inArg = true;
             }
         };
         size_t i = 0;
@@ -284,20 +288,12 @@ class RedisConnection : public trantor::NonCopyable,
                     throw RedisException(RedisErrorCode::kInternalError,
                                          "Invalid format string");
                 }
-                static constexpr char kIntSpecs[] = "diouxX";
-                const bool isInt = std::string_view(kIntSpecs).find(
-                                       command[j]) != std::string_view::npos;
-                const bool isFloat =
-                    std::string_view("eEfFgGaA").find(command[j]) !=
-                    std::string_view::npos;
-                if (!isInt && !isFloat)
-                {
-                    throw RedisException(RedisErrorCode::kInternalError,
-                                         "Invalid format string");
-                }
-                // Parse the length modifier the way hiredis does: hh
-                // and h promote to int, l is long, ll is long long;
-                // anything else consumes an int (or a double).
+                // hiredis order: flags, width, precision, THEN an
+                // optional length modifier (hh/h/l/ll), then the
+                // conversion specifier. Peek the modifier first and
+                // keep the conversion position for the snprintf
+                // format below.
+                size_t convPos = j;
                 enum class Len
                 {
                     kNone,
@@ -305,76 +301,94 @@ class RedisConnection : public trantor::NonCopyable,
                     kLong,
                     kLongLong
                 } lenKind = Len::kNone;
-                size_t convPos = j;
-                if (isInt && convPos + 1 < command.size() &&
+                if (convPos + 1 < command.size() &&
                     command[convPos] == 'h' && command[convPos + 1] == 'h')
                 {
                     lenKind = Len::kShort;
                     convPos += 2;
                 }
-                else if (isInt && convPos < command.size() &&
-                         command[convPos] == 'h')
+                else if (convPos < command.size() && command[convPos] == 'h')
                 {
                     lenKind = Len::kShort;
                     convPos += 1;
                 }
-                else if (isInt && convPos + 1 < command.size() &&
+                else if (convPos + 1 < command.size() &&
                          command[convPos] == 'l' && command[convPos + 1] == 'l')
                 {
                     lenKind = Len::kLongLong;
                     convPos += 2;
                 }
-                else if (isInt && convPos < command.size() &&
-                         command[convPos] == 'l')
+                else if (convPos < command.size() && command[convPos] == 'l')
                 {
                     lenKind = Len::kLong;
                     convPos += 1;
                 }
-                const char conv =
-                    convPos < command.size() ? command[convPos] : '\0';
-                const bool okConv =
-                    (isInt && std::string_view(kIntSpecs).find(conv) !=
-                                  std::string_view::npos) ||
-                    (isFloat && convPos == j &&
-                     std::string_view("eEfFgGaA").find(conv) !=
-                         std::string_view::npos);
-                if (!okConv)
+                if (convPos >= command.size())
                 {
                     throw RedisException(RedisErrorCode::kInternalError,
                                          "Invalid format string");
                 }
+                static constexpr char kIntSpecs[] = "diouxX";
+                const bool isInt = std::string_view(kIntSpecs).find(
+                                       command[convPos]) !=
+                                   std::string_view::npos;
+                const bool isFloat =
+                    lenKind == Len::kNone &&
+                    std::string_view("eEfFgGaA").find(command[convPos]) !=
+                        std::string_view::npos;
+                if (!isInt && !isFloat)
+                {
+                    throw RedisException(RedisErrorCode::kInternalError,
+                                         "Invalid format string");
+                }
+                const char conv = command[convPos];
                 const std::string fmt = command.substr(i, convPos + 1 - i);
-                char buffer[128];
+                // Size the buffer from the field width: %128d must
+                // not overflow a fixed buffer (hiredis uses
+                // sdscatvprintf, which grows as needed). Precision
+                // is bounded by the same scan.
+                size_t bufSize = 64;
+                size_t fieldWidth = 0;
+                for (size_t k = i + 1; k < convPos; ++k)
+                {
+                    if (command[k] >= '0' && command[k] <= '9')
+                    {
+                        fieldWidth = fieldWidth * 10 +
+                                     static_cast<size_t>(command[k] - '0');
+                    }
+                }
+                bufSize += fieldWidth;
+                std::vector<char> buffer(bufSize);
                 int produced = -1;
                 if (isFloat)
                 {
                     const double v = va_arg(ap, double);
                     produced =
-                        std::snprintf(buffer, sizeof(buffer), fmt.c_str(), v);
+                        std::snprintf(buffer.data(), buffer.size(), fmt.c_str(), v);
                 }
                 else if (conv == 'd' || conv == 'i')
                 {
                     if (lenKind == Len::kLongLong)
                     {
                         const long long v = va_arg(ap, long long);
-                        produced = std::snprintf(buffer,
-                                                 sizeof(buffer),
+                        produced = std::snprintf(buffer.data(),
+                                                 buffer.size(),
                                                  fmt.c_str(),
                                                  v);
                     }
                     else if (lenKind == Len::kLong)
                     {
                         const long v = va_arg(ap, long);
-                        produced = std::snprintf(buffer,
-                                                 sizeof(buffer),
+                        produced = std::snprintf(buffer.data(),
+                                                 buffer.size(),
                                                  fmt.c_str(),
                                                  v);
                     }
                     else
                     {
                         const int v = va_arg(ap, int);
-                        produced = std::snprintf(buffer,
-                                                 sizeof(buffer),
+                        produced = std::snprintf(buffer.data(),
+                                                 buffer.size(),
                                                  fmt.c_str(),
                                                  v);
                     }
@@ -385,35 +399,36 @@ class RedisConnection : public trantor::NonCopyable,
                     {
                         const unsigned long long v =
                             va_arg(ap, unsigned long long);
-                        produced = std::snprintf(buffer,
-                                                 sizeof(buffer),
+                        produced = std::snprintf(buffer.data(),
+                                                 buffer.size(),
                                                  fmt.c_str(),
                                                  v);
                     }
                     else if (lenKind == Len::kLong)
                     {
                         const unsigned long v = va_arg(ap, unsigned long);
-                        produced = std::snprintf(buffer,
-                                                 sizeof(buffer),
+                        produced = std::snprintf(buffer.data(),
+                                                 buffer.size(),
                                                  fmt.c_str(),
                                                  v);
                     }
                     else
                     {
                         const unsigned int v = va_arg(ap, unsigned int);
-                        produced = std::snprintf(buffer,
-                                                 sizeof(buffer),
+                        produced = std::snprintf(buffer.data(),
+                                                 buffer.size(),
                                                  fmt.c_str(),
                                                  v);
                     }
                 }
                 if (produced < 0 ||
-                    static_cast<size_t>(produced) >= sizeof(buffer))
+                    static_cast<size_t>(produced) >= buffer.size())
                 {
                     throw RedisException(RedisErrorCode::kInternalError,
                                          "Unknown format error");
                 }
-                pushValue(buffer);
+                pushValue(std::string(buffer.data(),
+                                      static_cast<size_t>(produced)));
                 i = convPos + 1;
                 continue;
             }
@@ -424,14 +439,16 @@ class RedisConnection : public trantor::NonCopyable,
                 ++i;
                 continue;
             }
-            if (c == '"' && quote != Quote::kSingle)
+            if (c == '"' && quote != Quote::kSingle &&
+                (quote == Quote::kDouble || !inArg))
             {
                 quote = quote == Quote::kDouble ? Quote::kNone : Quote::kDouble;
                 inArg = true;
                 ++i;
                 continue;
             }
-            if (c == '\'' && quote != Quote::kDouble)
+            if (c == '\'' && quote != Quote::kDouble &&
+                (quote == Quote::kSingle || !inArg))
             {
                 quote = quote == Quote::kSingle ? Quote::kNone : Quote::kSingle;
                 inArg = true;
