@@ -204,28 +204,6 @@ class PgConnection : public DbConnection,
     void pgPoll();
     void handleClosed();
 
-    bool consumeInput()
-    {
-        const auto events = channel_.events();
-        channel_.disableAll();
-        if (!PQconsumeInput(connectionPtr_.get()))
-        {
-            channel_.remove();
-            return false;
-        }
-        channel_.updateEvents(events);
-        return true;
-    }
-
-    void removeChannel()
-    {
-        if (!channel_.isNoneEvent())
-        {
-            channel_.disableAll();
-            channel_.remove();
-        }
-    }
-
     void execSqlInLoop(
         std::string_view &&sql,
         size_t paraNum,

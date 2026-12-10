@@ -116,7 +116,7 @@ void PgConnection::init()
                 return;
             }
         }
-        else if (status_ != ConnectStatus::Bad)
+        else
         {
             pgPoll();
         }
@@ -133,7 +133,6 @@ void PgConnection::handleClosed()
     if (status_ == ConnectStatus::Bad)
         return;
     status_ = ConnectStatus::Bad;
-    removeChannel();
 
     if (isWorking_)
     {
@@ -143,6 +142,8 @@ void PgConnection::handleClosed()
         callback_ = nullptr;
     }
 
+    channel_.disableAll();
+    channel_.remove();
     assert(closeCallback_);
     auto thisPtr = shared_from_this();
     closeCallback_(thisPtr);
@@ -155,7 +156,11 @@ void PgConnection::disconnect()
     auto thisPtr = shared_from_this();
     loop_->runInLoop([thisPtr, &pro]() {
         thisPtr->status_ = ConnectStatus::Bad;
-        thisPtr->removeChannel();
+        if (thisPtr->channel_.fd() >= 0)
+        {
+            thisPtr->channel_.disableAll();
+            thisPtr->channel_.remove();
+        }
         thisPtr->connectionPtr_.reset();
         pro.set_value(1);
     });
@@ -319,7 +324,7 @@ void PgConnection::handleRead()
     loop_->assertInLoopThread();
     std::shared_ptr<PGresult> res;
 
-    if (!consumeInput())
+    if (!PQconsumeInput(connectionPtr_.get()))
     {
         LOG_ERROR << "Failed to consume pg input:"
                   << PQerrorMessage(connectionPtr_.get());
