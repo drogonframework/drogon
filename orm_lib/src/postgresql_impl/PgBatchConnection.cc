@@ -156,7 +156,7 @@ void PgConnection::handleClosed()
     if (status_ == ConnectStatus::Bad)
         return;
     status_ = ConnectStatus::Bad;
-    removeChannel();
+    removeChannel(channel_);
     assert(closeCallback_);
     auto thisPtr = shared_from_this();
     closeCallback_(thisPtr);
@@ -169,7 +169,7 @@ void PgConnection::disconnect()
     auto thisPtr = shared_from_this();
     loop_->runInLoop([thisPtr, &pro]() {
         thisPtr->status_ = ConnectStatus::Bad;
-        thisPtr->removeChannel();
+        thisPtr->removeChannel(thisPtr->channel_);
         thisPtr->connectionPtr_.reset();
         pro.set_value(1);
     });
