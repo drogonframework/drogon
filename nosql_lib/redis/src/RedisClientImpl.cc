@@ -225,7 +225,22 @@ void RedisClientImpl::execCommandAsync(
         LOG_TRACE << "no connection available, push command to buffer";
         va_list args;
         va_start(args, command);
-        auto formattedCmd = RedisConnection::getFormattedCommand(command, args);
+        std::string formattedCmd;
+        try
+        {
+            formattedCmd = RedisConnection::getFormattedCommand(command, args);
+        }
+        catch (const RedisException &err)
+        {
+            // execCommandAsync is noexcept; formatting failures
+            // (unterminated quote, invalid placeholder) must reach
+            // the caller's exception callback like the connected
+            // path does via sendvCommand, not terminate. va_end
+            // still runs: getFormattedCommand consumes args.
+            va_end(args);
+            exceptionCallback(err);
+            return;
+        }
         va_end(args);
         std::lock_guard<std::mutex> lock(connectionsMutex_);
         tasks_.emplace_back(
@@ -465,7 +480,19 @@ void RedisClientImpl::execCommandAsyncWithTimeout(
     else
     {
         LOG_TRACE << "no connection available, push command to buffer";
-        auto formattedCmd = RedisConnection::getFormattedCommand(command, ap);
+        std::string formattedCmd;
+        try
+        {
+            formattedCmd = RedisConnection::getFormattedCommand(command, ap);
+        }
+        catch (const RedisException &err)
+        {
+            // Deliver via the exception callback (see the
+            // non-timeout path); the timeout timer is not started
+            // for a command that will never be sent.
+            newExceptionCallback(err);
+            return;
+        }
         auto bfCbPtr =
             std::make_shared<std::function<void(const RedisConnectionPtr &)>>(
                 [resultCallback = std::move(newResultCallback),

@@ -190,7 +190,20 @@ void RedisClientLockFree::execCommandAsync(
         std::weak_ptr<RedisClientLockFree> thisWeakPtr = shared_from_this();
         va_list args;
         va_start(args, command);
-        auto formattedCmd = RedisConnection::getFormattedCommand(command, args);
+        std::string formattedCmd;
+        try
+        {
+            formattedCmd = RedisConnection::getFormattedCommand(command, args);
+        }
+        catch (const RedisException &err)
+        {
+            // execCommandAsync is noexcept; formatting failures
+            // must reach the exception callback like the connected
+            // path, not terminate. va_end still runs.
+            va_end(args);
+            exceptionCallback(err);
+            return;
+        }
         va_end(args);
         tasks_.emplace_back(
             std::make_shared<std::function<void(const RedisConnectionPtr &)>>(
@@ -419,7 +432,19 @@ void RedisClientLockFree::execCommandAsyncWithTimeout(
     else
     {
         LOG_TRACE << "no connection available, push command to buffer";
-        auto formattedCmd = RedisConnection::getFormattedCommand(command, ap);
+        std::string formattedCmd;
+        try
+        {
+            formattedCmd = RedisConnection::getFormattedCommand(command, ap);
+        }
+        catch (const RedisException &err)
+        {
+            // Deliver via the exception callback (see the
+            // non-timeout path); the timeout timer is not started
+            // for a command that will never be sent.
+            newExceptionCallback(err);
+            return;
+        }
         auto bfCbPtr =
             std::make_shared<std::function<void(const RedisConnectionPtr &)>>(
                 [resultCallback = std::move(newResultCallback),

@@ -105,28 +105,26 @@ DROGON_TEST(RedisCommandQuoting)
            std::vector<std::string>{"ping"}));
     CHECK((RedisConnection::splitCommand("").empty()));
 
-// Maintainer regressions (PR #2690 review): hiredis semantics must
+    // Maintainer regressions (PR #2690 review): hiredis semantics must
     // be preserved for the existing formatting API.
 
     // Adjacent placeholders merge into one argument, as hiredis does:
     // "publish %s %s%d" is PUBLISH <channel> <message><n>, exactly as
     // redis_subscriber_test.cc relies on.
-    CHECK((decodeResp(formatRedisCommand("publish %s %s%d",
-                                          "test_sub",
-                                          "drogon",
-                                          11)) ==
-           std::vector<std::string>{"publish", "test_sub", "drogon11"}));
-    CHECK((decodeResp(formatRedisCommand("publish %s %s%s",
-                                          "chan", "dro", "gon")) ==
+    CHECK(
+        (decodeResp(
+             formatRedisCommand("publish %s %s%d", "test_sub", "drogon", 11)) ==
+         std::vector<std::string>{"publish", "test_sub", "drogon11"}));
+    CHECK((decodeResp(
+               formatRedisCommand("publish %s %s%s", "chan", "dro", "gon")) ==
            std::vector<std::string>{"publish", "chan", "drogon"}));
     // A placeholder glued to literal text is one argument too.
     CHECK((decodeResp(formatRedisCommand("set %s%d", "k", 7)) ==
            std::vector<std::string>{"set", "k7"}));
 
     // %lld / %128d worked under hiredis and must keep working.
-    CHECK((decodeResp(formatRedisCommand("set %s %lld",
-                                          "k",
-                                          static_cast<long long>(42))) ==
+    CHECK((decodeResp(formatRedisCommand(
+               "set %s %lld", "k", static_cast<long long>(42))) ==
            std::vector<std::string>{"set", "k", "42"}));
     {
         // %128d pads to width 128 with spaces.
@@ -134,9 +132,8 @@ DROGON_TEST(RedisCommandQuoting)
         REQUIRE(args.size() == 3);
         CHECK(args[2] == std::string(126, ' ') + "42");
     }
-    CHECK((decodeResp(formatRedisCommand("set %s %128lld",
-                                          "k",
-                                          static_cast<long long>(7))) ==
+    CHECK((decodeResp(formatRedisCommand(
+               "set %s %128lld", "k", static_cast<long long>(7))) ==
            std::vector<std::string>{"set", "k", std::string(127, ' ') + "7"}));
 
     // An apostrophe inside a bare unquoted argument is literal data,
@@ -159,5 +156,48 @@ DROGON_TEST(RedisCommandQuoting)
     CHECK_THROWS_AS(formatRedisCommand("set \"unterminated"),
                     drogon::nosql::RedisException);
     CHECK_THROWS_AS(RedisConnection::splitCommand("set 'unterminated"),
+                    drogon::nosql::RedisException);
+
+    // Tightening (deep review of PR #2690): only a literal space
+    // separates arguments, exactly as hiredis does. Tabs/newlines
+    // inside a template stay inside the argument on both the
+    // general path (placeholder present) and splitCommand.
+    CHECK((decodeResp(formatRedisCommand("set %s\tvalue", "k")) ==
+           std::vector<std::string>{"set", "k\tvalue"}));
+    CHECK((RedisConnection::splitCommand("set k\ta") ==
+           std::vector<std::string>{"set", "k\ta"}));
+
+    // A quote glued to a placeholder value must not open a quoted
+    // segment (it is literal data, so the space still splits).
+    // A quoted segment glued to following bare text concatenates
+    // into the same argument (shell/redis-cli behaviour), with
+    // the quote characters removed.
+    CHECK((decodeResp(formatRedisCommand("echo %s\"x y\"", "pre")) ==
+           std::vector<std::string>{"echo", "pre\"x", "y\""}));
+    CHECK((decodeResp(formatRedisCommand("set \"a\"b x")) ==
+           std::vector<std::string>{"set", "ab", "x"}));
+    CHECK((RedisConnection::splitCommand("echo \"a\"b") ==
+           std::vector<std::string>{"echo", "ab"}));
+
+    // Numeric formatting: precision alone sizes the buffer
+    // (%.200d), and float output larger than width+64 grows
+    // instead of throwing (%.200f, huge %f).
+    CHECK((decodeResp(formatRedisCommand("echo %.200d", 42)) ==
+           std::vector<std::string>{"echo", std::string(198, '0') + "42"}));
+    {
+        auto args = decodeResp(formatRedisCommand("echo %.200f", 1.5));
+        REQUIRE(args.size() == 2);
+        CHECK(args[1].size() == 202);
+    }
+    {
+        auto args = decodeResp(formatRedisCommand("echo %f", 1e300));
+        REQUIRE(args.size() == 2);
+        CHECK(args[1].size() > 300);
+    }
+    // Width/precision that overflow int are rejected, not wrapped
+    // into a silent width-0 or a huge allocation.
+    CHECK_THROWS_AS(formatRedisCommand("echo %99999999999999999999d", 1),
+                    drogon::nosql::RedisException);
+    CHECK_THROWS_AS(formatRedisCommand("echo %4294967296d", 1),
                     drogon::nosql::RedisException);
 }

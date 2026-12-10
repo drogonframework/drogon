@@ -116,7 +116,8 @@ class DROGON_EXPORT RedisClient
      * @param command The command to be executed. the command string can contain
      * some placeholders for parameters, such as '%s', '%d', etc.
      * Placeholder semantics follow hiredis: arguments are split on
-     * spaces only, adjacent placeholders merge into a single argument
+     * spaces only (tabs/newlines stay inside an argument), adjacent
+     * placeholders merge into a single argument
      * (so "publish %s %s%d" sends the last two values as one message),
      * and %b keeps binary-safe data together. The EVAL/Lua idiom
      * "EVAL %s <numkeys> <key> ..." therefore works whenever the script
@@ -126,11 +127,16 @@ class DROGON_EXPORT RedisClient
      * As an extension, a quote at the start of an argument groups it:
      * embedded spaces do not split the argument and the quote
      * characters are removed; a backslash escapes the next character
-     * inside double quotes. For example,
+     * inside double quotes. A quote glued to preceding literal text
+     * or to a placeholder value does not open a quoted segment and
+     * stays literal data; bare text glued to a closing quote joins
+     * the same argument. For example,
      * "EVAL \"redis.call('GET', KEYS[1])\" 1 key" sends the script as
      * a single argument. Quote characters inside an unquoted argument
      * (such as the apostrophe in O'Reilly) are literal data, keeping
-     * hiredis behaviour for existing callers.
+     * hiredis behaviour for existing callers. An unterminated quote
+     * is reported through the exception callback instead of sending a
+     * mangled command.
      * @param ... The command parameters.
      * For example:
      * @code
@@ -154,7 +160,8 @@ class DROGON_EXPORT RedisClient
      * @param command The command to be executed. the command string can contain
      * some placeholders for parameters, such as '%s', '%d', etc.
      * Placeholder semantics follow hiredis: arguments are split on
-     * spaces only, adjacent placeholders merge into a single argument
+     * spaces only (tabs/newlines stay inside an argument), adjacent
+     * placeholders merge into a single argument
      * (so "publish %s %s%d" sends the last two values as one message),
      * and %b keeps binary-safe data together. The EVAL/Lua idiom
      * "EVAL %s <numkeys> <key> ..." therefore works whenever the script
@@ -164,11 +171,16 @@ class DROGON_EXPORT RedisClient
      * As an extension, a quote at the start of an argument groups it:
      * embedded spaces do not split the argument and the quote
      * characters are removed; a backslash escapes the next character
-     * inside double quotes. For example,
+     * inside double quotes. A quote glued to preceding literal text
+     * or to a placeholder value does not open a quoted segment and
+     * stays literal data; bare text glued to a closing quote joins
+     * the same argument. For example,
      * "EVAL \"redis.call('GET', KEYS[1])\" 1 key" sends the script as
      * a single argument. Quote characters inside an unquoted argument
      * (such as the apostrophe in O'Reilly) are literal data, keeping
-     * hiredis behaviour for existing callers.
+     * hiredis behaviour for existing callers. An unterminated quote
+     * is reported through the exception callback instead of sending a
+     * mangled command.
      * @param ... The command parameters.
      * @return Returns the same value as process callback.
      * For example:

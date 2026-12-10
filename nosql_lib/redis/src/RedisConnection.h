@@ -29,7 +29,9 @@
 #include <vector>
 
 #include "SubscribeContext.h"
+#include <climits>
 #include <cstdio>
+#include <new>
 #include <string_view>
 
 namespace drogon
@@ -89,6 +91,12 @@ class RedisConnection : public trantor::NonCopyable,
         std::vector<std::string> args;
         std::string current;
         bool inArg = false;
+        // True only while nothing has been appended to the current
+        // argument yet. A quote opens a quoted segment only here,
+        // i.e. at an argument boundary; a quote glued to preceding
+        // literal text or to a placeholder value is literal data
+        // instead of silently discarding it.
+        bool atArgStart = true;
         enum class Quote
         {
             kNone,
@@ -101,24 +109,38 @@ class RedisConnection : public trantor::NonCopyable,
             if (quote == Quote::kDouble && c == '\\' && i + 1 < command.size())
             {
                 current.push_back(command[++i]);
+                atArgStart = false;
                 continue;
             }
             if (c == '"' && quote != Quote::kSingle &&
-                (quote == Quote::kDouble || !inArg))
+                (quote == Quote::kDouble || atArgStart))
             {
                 quote = quote == Quote::kDouble ? Quote::kNone : Quote::kDouble;
                 inArg = true;
+                if (quote == Quote::kNone)
+                {
+                    atArgStart = false;
+                }
                 continue;
             }
             if (c == '\'' && quote != Quote::kDouble &&
-                (quote == Quote::kSingle || !inArg))
+                (quote == Quote::kSingle || atArgStart))
             {
                 quote = quote == Quote::kSingle ? Quote::kNone : Quote::kSingle;
                 inArg = true;
+                if (quote == Quote::kNone)
+                {
+                    atArgStart = false;
+                }
                 continue;
             }
-            if ((c == ' ' || c == '\t' || c == '\r' || c == '\n') &&
-                quote == Quote::kNone)
+            // Only a literal space separates arguments outside a
+            // quoted segment, exactly as hiredis does. Tabs and
+            // newlines stay part of the argument, so a template
+            // handed to the fast path byte-for-byte before keeps
+            // its meaning (the general path is reached whenever a
+            // placeholder or quote is present).
+            if (c == ' ' && quote == Quote::kNone)
             {
                 if (inArg)
                 {
@@ -126,10 +148,12 @@ class RedisConnection : public trantor::NonCopyable,
                     current.clear();
                     inArg = false;
                 }
+                atArgStart = true;
                 continue;
             }
             current.push_back(c);
             inArg = true;
+            atArgStart = false;
         }
         if (quote != Quote::kNone)
         {
@@ -196,6 +220,8 @@ class RedisConnection : public trantor::NonCopyable,
         std::vector<std::string> args;
         std::string current;
         bool inArg = false;
+        // See splitCommand: a quote opens only at an argument start.
+        bool atArgStart = true;
         auto flushArg = [&]() {
             if (inArg)
             {
@@ -207,6 +233,7 @@ class RedisConnection : public trantor::NonCopyable,
         auto appendText = [&](const std::string &text) {
             current += text;
             inArg = true;
+            atArgStart = false;
         };
         enum class Quote
         {
@@ -221,15 +248,9 @@ class RedisConnection : public trantor::NonCopyable,
             // arguments) and a placeholder glued to literal text is
             // part of that argument. Keep inArg set so a following
             // placeholder merges too.
-            if (inArg)
-            {
-                appendText(text);
-            }
-            else
-            {
-                current = text;
-                inArg = true;
-            }
+            current += text;
+            inArg = true;
+            atArgStart = false;
         };
         size_t i = 0;
         while (i < command.size())
@@ -301,8 +322,8 @@ class RedisConnection : public trantor::NonCopyable,
                     kLong,
                     kLongLong
                 } lenKind = Len::kNone;
-                if (convPos + 1 < command.size() &&
-                    command[convPos] == 'h' && command[convPos + 1] == 'h')
+                if (convPos + 1 < command.size() && command[convPos] == 'h' &&
+                    command[convPos + 1] == 'h')
                 {
                     lenKind = Len::kShort;
                     convPos += 2;
@@ -329,9 +350,9 @@ class RedisConnection : public trantor::NonCopyable,
                                          "Invalid format string");
                 }
                 static constexpr char kIntSpecs[] = "diouxX";
-                const bool isInt = std::string_view(kIntSpecs).find(
-                                       command[convPos]) !=
-                                   std::string_view::npos;
+                const bool isInt =
+                    std::string_view(kIntSpecs).find(command[convPos]) !=
+                    std::string_view::npos;
                 const bool isFloat =
                     lenKind == Len::kNone &&
                     std::string_view("eEfFgGaA").find(command[convPos]) !=
@@ -343,92 +364,175 @@ class RedisConnection : public trantor::NonCopyable,
                 }
                 const char conv = command[convPos];
                 const std::string fmt = command.substr(i, convPos + 1 - i);
-                // Size the buffer from the field width: %128d must
-                // not overflow a fixed buffer (hiredis uses
-                // sdscatvprintf, which grows as needed). Precision
-                // is bounded by the same scan.
+                // Size the buffer from the field width AND the
+                // precision: %128d and %.128d must not overflow a
+                // fixed buffer (hiredis uses sdscatvprintf, which
+                // grows as needed). Both numbers are taken from the
+                // same digit scan, tracked separately so a width
+                // cannot hide a larger precision. A value that does
+                // not fit in int (snprintf reads width/precision
+                // as int) is rejected instead of wrapping:
+                // %99999999999999999999d would otherwise allocate
+                // ~1e20 bytes or truncate the format fed to
+                // snprintf, and %4294967296d would silently become
+                // width 0. The bound (INT_MAX) matches what
+                // snprintf itself accepts; the allocation is
+                // capped by it but still guarded below.
                 size_t bufSize = 64;
-                size_t fieldWidth = 0;
-                for (size_t k = i + 1; k < convPos; ++k)
+                for (size_t k = i + 1; k < convPos;)
                 {
-                    if (command[k] >= '0' && command[k] <= '9')
+                    if (command[k] < '0' || command[k] > '9')
                     {
-                        fieldWidth = fieldWidth * 10 +
-                                     static_cast<size_t>(command[k] - '0');
+                        ++k;
+                        continue;
+                    }
+                    size_t value = 0;
+                    while (k < convPos && command[k] >= '0' &&
+                           command[k] <= '9')
+                    {
+                        const size_t digit =
+                            static_cast<size_t>(command[k] - '0');
+                        if (value > (static_cast<size_t>(INT_MAX) - digit) / 10)
+                        {
+                            throw RedisException(RedisErrorCode::kInternalError,
+                                                 "Invalid format string");
+                        }
+                        value = value * 10 + digit;
+                        ++k;
+                    }
+                    if (value + 64 > bufSize)
+                    {
+                        bufSize = value + 64;
                     }
                 }
-                bufSize += fieldWidth;
-                std::vector<char> buffer(bufSize);
-                int produced = -1;
+                std::vector<char> buffer;
+                try
+                {
+                    buffer.assign(bufSize, '\0');
+                }
+                catch (const std::bad_alloc &)
+                {
+                    throw RedisException(RedisErrorCode::kInternalError,
+                                         "Out of memory");
+                }
+                double stagedDouble = 0;
+                long long stagedLongLong = 0;
+                unsigned long long stagedULongLong = 0;
+                long stagedLong = 0;
+                unsigned long stagedULong = 0;
+                int stagedInt = 0;
+                unsigned int stagedUInt = 0;
                 if (isFloat)
                 {
-                    const double v = va_arg(ap, double);
-                    produced =
-                        std::snprintf(buffer.data(), buffer.size(), fmt.c_str(), v);
+                    stagedDouble = va_arg(ap, double);
                 }
                 else if (conv == 'd' || conv == 'i')
                 {
                     if (lenKind == Len::kLongLong)
                     {
-                        const long long v = va_arg(ap, long long);
-                        produced = std::snprintf(buffer.data(),
-                                                 buffer.size(),
-                                                 fmt.c_str(),
-                                                 v);
+                        stagedLongLong = va_arg(ap, long long);
                     }
                     else if (lenKind == Len::kLong)
                     {
-                        const long v = va_arg(ap, long);
-                        produced = std::snprintf(buffer.data(),
-                                                 buffer.size(),
-                                                 fmt.c_str(),
-                                                 v);
+                        stagedLong = va_arg(ap, long);
                     }
                     else
                     {
-                        const int v = va_arg(ap, int);
-                        produced = std::snprintf(buffer.data(),
-                                                 buffer.size(),
-                                                 fmt.c_str(),
-                                                 v);
+                        stagedInt = va_arg(ap, int);
                     }
+                }
+                else if (lenKind == Len::kLongLong)
+                {
+                    stagedULongLong = va_arg(ap, unsigned long long);
+                }
+                else if (lenKind == Len::kLong)
+                {
+                    stagedULong = va_arg(ap, unsigned long);
                 }
                 else
                 {
+                    stagedUInt = va_arg(ap, unsigned int);
+                }
+                // Format in two passes: size first with a
+                // null buffer, then write. The value is stored
+                // before formatting so the sizing pass does not
+                // consume va_list twice. This mirrors
+                // sdscatvprintf's grow loop: %f of a huge value
+                // (hundreds of digits) and %.200f need more than
+                // width+64 bytes, and must not throw here.
+                int produced = -1;
+                auto formatInto = [&](char *dst, size_t dstSize) -> int {
+                    if (isFloat)
+                    {
+                        return std::snprintf(dst,
+                                             dstSize,
+                                             fmt.c_str(),
+                                             stagedDouble);
+                    }
+                    if (conv == 'd' || conv == 'i')
+                    {
+                        if (lenKind == Len::kLongLong)
+                        {
+                            return std::snprintf(dst,
+                                                 dstSize,
+                                                 fmt.c_str(),
+                                                 stagedLongLong);
+                        }
+                        if (lenKind == Len::kLong)
+                        {
+                            return std::snprintf(dst,
+                                                 dstSize,
+                                                 fmt.c_str(),
+                                                 stagedLong);
+                        }
+                        return std::snprintf(dst,
+                                             dstSize,
+                                             fmt.c_str(),
+                                             stagedInt);
+                    }
                     if (lenKind == Len::kLongLong)
                     {
-                        const unsigned long long v =
-                            va_arg(ap, unsigned long long);
-                        produced = std::snprintf(buffer.data(),
-                                                 buffer.size(),
-                                                 fmt.c_str(),
-                                                 v);
+                        return std::snprintf(dst,
+                                             dstSize,
+                                             fmt.c_str(),
+                                             stagedULongLong);
                     }
-                    else if (lenKind == Len::kLong)
+                    if (lenKind == Len::kLong)
                     {
-                        const unsigned long v = va_arg(ap, unsigned long);
-                        produced = std::snprintf(buffer.data(),
-                                                 buffer.size(),
-                                                 fmt.c_str(),
-                                                 v);
+                        return std::snprintf(dst,
+                                             dstSize,
+                                             fmt.c_str(),
+                                             stagedULong);
                     }
-                    else
+                    return std::snprintf(dst, dstSize, fmt.c_str(), stagedUInt);
+                };
+                const int needed = formatInto(nullptr, 0);
+                if (needed < 0)
+                {
+                    throw RedisException(RedisErrorCode::kInternalError,
+                                         "Unknown format error");
+                }
+                if (static_cast<size_t>(needed) >= buffer.size())
+                {
+                    try
                     {
-                        const unsigned int v = va_arg(ap, unsigned int);
-                        produced = std::snprintf(buffer.data(),
-                                                 buffer.size(),
-                                                 fmt.c_str(),
-                                                 v);
+                        buffer.assign(static_cast<size_t>(needed) + 1, '\0');
+                    }
+                    catch (const std::bad_alloc &)
+                    {
+                        throw RedisException(RedisErrorCode::kInternalError,
+                                             "Out of memory");
                     }
                 }
+                produced = formatInto(buffer.data(), buffer.size());
                 if (produced < 0 ||
                     static_cast<size_t>(produced) >= buffer.size())
                 {
                     throw RedisException(RedisErrorCode::kInternalError,
                                          "Unknown format error");
                 }
-                pushValue(std::string(buffer.data(),
-                                      static_cast<size_t>(produced)));
+                pushValue(
+                    std::string(buffer.data(), static_cast<size_t>(produced)));
                 i = convPos + 1;
                 continue;
             }
@@ -436,34 +540,44 @@ class RedisConnection : public trantor::NonCopyable,
             {
                 current.push_back(command[++i]);
                 inArg = true;
+                atArgStart = false;
                 ++i;
                 continue;
             }
             if (c == '"' && quote != Quote::kSingle &&
-                (quote == Quote::kDouble || !inArg))
+                (quote == Quote::kDouble || atArgStart))
             {
                 quote = quote == Quote::kDouble ? Quote::kNone : Quote::kDouble;
                 inArg = true;
+                if (quote == Quote::kNone)
+                {
+                    atArgStart = false;
+                }
                 ++i;
                 continue;
             }
             if (c == '\'' && quote != Quote::kDouble &&
-                (quote == Quote::kSingle || !inArg))
+                (quote == Quote::kSingle || atArgStart))
             {
                 quote = quote == Quote::kSingle ? Quote::kNone : Quote::kSingle;
                 inArg = true;
+                if (quote == Quote::kNone)
+                {
+                    atArgStart = false;
+                }
                 ++i;
                 continue;
             }
-            if ((c == ' ' || c == '\t' || c == '\r' || c == '\n') &&
-                quote == Quote::kNone)
+            if (c == ' ' && quote == Quote::kNone)
             {
                 flushArg();
+                atArgStart = true;
                 ++i;
                 continue;
             }
             current.push_back(c);
             inArg = true;
+            atArgStart = false;
             ++i;
         }
         if (quote != Quote::kNone)
