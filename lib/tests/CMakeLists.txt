@@ -81,6 +81,12 @@ if(NOT (CMAKE_CXX_COMPILER_ID MATCHES "MSVC" AND BUILD_SHARED_LIBS))
 endif()
 
 add_executable(unittest ${UNITTEST_SOURCES})
+# Hiredis_lib is linked PRIVATE to drogon, so its include directories do
+# not propagate to unittest. RedisCommandTest.cc includes hiredis headers
+# directly, so link it explicitly when Redis support is enabled.
+if(USE_REDIS)
+  target_link_libraries(unittest PRIVATE Hiredis_lib)
+endif()
 set_source_files_properties(unittests/HttpClientProxyTest.cc PROPERTIES
   COMPILE_DEFINITIONS "DROGON_TEST_CERT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/unittests/fixtures\"")
 
