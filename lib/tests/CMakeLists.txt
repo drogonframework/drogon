@@ -175,8 +175,10 @@ add_custom_command(
           ${CMAKE_CURRENT_BINARY_DIR})
 
 add_executable(real_ip_resolver RealIpResolverTest.cc)
+add_executable(quit_with_pending_request QuitWithPendingRequestTest.cc)
 
-set(tests unittest cookie_same_site real_ip_resolver)
+set(tests unittest cookie_same_site real_ip_resolver
+          quit_with_pending_request)
 if (BUILD_CTL)
   list(APPEND tests integration_test_server integration_test_client)
 endif(BUILD_CTL)
@@ -187,6 +189,9 @@ set_property(TARGET ${tests} PROPERTY CXX_EXTENSIONS OFF)
 ParseAndAddDrogonTests(unittest)
 ParseAndAddDrogonTests(cookie_same_site)
 ParseAndAddDrogonTests(real_ip_resolver)
+
+add_test(NAME quit_with_pending_request COMMAND quit_with_pending_request)
+set_tests_properties(quit_with_pending_request PROPERTIES TIMEOUT 10)
 
 add_test(
   NAME drogon_test_runner_cli

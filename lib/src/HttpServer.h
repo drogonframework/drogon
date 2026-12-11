@@ -43,6 +43,8 @@ class HttpServer : trantor::NonCopyable
 
     void start();
     void stop();
+    static void drainRequests(trantor::EventLoop *loop,
+                              std::function<void()> drained);
 
     void enableSSL(trantor::TLSPolicyPtr policy)
     {

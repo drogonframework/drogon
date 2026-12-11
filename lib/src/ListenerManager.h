@@ -49,7 +49,7 @@ class ListenerManager : public trantor::NonCopyable
         const std::vector<std::pair<std::string, std::string>> &sslConfCmds,
         const std::vector<trantor::EventLoop *> &ioLoops);
     void startListening();
-    void stopListening();
+    void stopListening(const std::vector<trantor::EventLoop *> &ioLoops);
 
     void setBeforeListenSockOptCallback(std::function<void(int)> cb)
     {
@@ -101,6 +101,7 @@ class ListenerManager : public trantor::NonCopyable
 
     std::vector<ListenerInfo> listeners_;
     std::vector<std::shared_ptr<HttpServer>> servers_;
+    std::vector<trantor::InetAddress> addresses_;
 
     // should have value when and only when on OS that one port can only be
     // listened by one thread
