@@ -1066,21 +1066,7 @@ void HttpAppFrameworkImpl::quit()
             }
             quitAdvices_.clear();
         });
-        getLoop()->queueInLoop([this]() {
-            // Release members in the reverse order of initialization
-            listenerManagerPtr_->stopListening();
-            listenerManagerPtr_.reset();
-            StaticFileRouter::instance().reset();
-            HttpControllersRouter::instance().reset();
-            pluginsManagerPtr_.reset();
-            redisClientManagerPtr_.reset();
-            dbClientManagerPtr_.reset();
-            getLoop()->quit();
-            for (trantor::EventLoop *loop : ioLoopThreadPool_->getLoops())
-            {
-                loop->quit();
-            }
-            ioLoopThreadPool_->wait();
+
         getLoop()->queueInLoop([this]() { drainRequests(); });
     }
 }
