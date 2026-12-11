@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 #include "SessionManager.h"
 #include "drogon/utils/Utilities.h"
@@ -694,6 +695,10 @@ class HttpAppFrameworkImpl final : public HttpAppFramework
     bool isRequestStreamEnabled() const override;
 
   private:
+    void drainRequests();
+    void stopListeners();
+    void finishShutdown();
+
     void registerHttpController(const std::string &pathPattern,
                                 const internal::HttpBinderBasePtr &binder,
                                 const std::vector<HttpMethod> &validMethods,
@@ -730,6 +735,7 @@ class HttpAppFrameworkImpl final : public HttpAppFramework
 
     size_t threadNum_{1};
     std::unique_ptr<trantor::EventLoopThreadPool> ioLoopThreadPool_;
+    std::thread listenerShutdownThread_;
 
 #if !defined(_WIN32) && !TARGET_OS_IOS
     std::vector<std::string> libFilePaths_;

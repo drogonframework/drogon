@@ -25,6 +25,8 @@
 
 namespace drogon
 {
+class PendingHttpRequest;
+
 class HttpRequestParser : public trantor::NonCopyable,
                           public std::enable_shared_from_this<HttpRequestParser>
 {
@@ -55,6 +57,11 @@ class HttpRequestParser : public trantor::NonCopyable,
     const HttpRequestImplPtr &requestImpl() const
     {
         return request_;
+    }
+
+    void setPendingStream(std::shared_ptr<PendingHttpRequest> pending)
+    {
+        pendingStream_ = std::move(pending);
     }
 
     const WebSocketConnectionImplPtr &webSocketConn() const
@@ -131,6 +138,7 @@ class HttpRequestParser : public trantor::NonCopyable,
     HttpRequestParseStatus status_;
     trantor::EventLoop *loop_;
     HttpRequestImplPtr request_;
+    std::shared_ptr<PendingHttpRequest> pendingStream_;
     WebSocketConnectionImplPtr websockConnPtr_;
     std::deque<std::pair<HttpRequestPtr, std::pair<HttpResponsePtr, bool>>>
         requestPipelining_;

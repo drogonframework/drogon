@@ -16,6 +16,7 @@
 #include <drogon/config.h>
 #include <fcntl.h>
 #include <trantor/utils/Logger.h>
+#include <future>
 #include "HttpAppFrameworkImpl.h"
 #include "HttpServer.h"
 #ifndef _WIN32
@@ -67,12 +68,8 @@ void ListenerManager::addListener(
 
 std::vector<trantor::InetAddress> ListenerManager::getListeners() const
 {
-    std::vector<trantor::InetAddress> listeners;
-    for (auto &server : servers_)
-    {
-        listeners.emplace_back(server->address());
-    }
-    return listeners;
+    // Not read from servers_, which can be shutting down.
+    return addresses_;
 }
 
 void ListenerManager::createListeners(
@@ -198,6 +195,10 @@ void ListenerManager::createListeners(
         }
     }
 #endif
+    for (auto &server : servers_)
+    {
+        addresses_.emplace_back(server->address());
+    }
 }
 
 void ListenerManager::startListening()
@@ -208,17 +209,24 @@ void ListenerManager::startListening()
     }
 }
 
-void ListenerManager::stopListening()
+void ListenerManager::stopListening(const std::vector<EventLoop *> &ioLoops)
 {
     for (auto &serverPtr : servers_)
     {
         serverPtr->stop();
     }
+    // TcpServer::stop() queues connection closes on the I/O loops.
+    for (auto *loop : ioLoops)
+    {
+        std::promise<void> closed;
+        loop->queueInLoop([&closed]() { closed.set_value(); });
+        closed.get_future().wait();
+    }
     if (listeningThread_)
     {
         auto loop = listeningThread_->getLoop();
         assert(!loop->isInLoopThread());
-        loop->quit();
+        loop->queueInLoop([loop]() { loop->quit(); });
         listeningThread_->wait();
     }
 }

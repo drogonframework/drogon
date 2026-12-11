@@ -21,6 +21,7 @@
 #include <json/json.h>
 #include <trantor/utils/AsyncFileLogger.h>
 #include <algorithm>
+#include <atomic>
 #include "AOPAdvice.h"
 #include "ConfigLoader.h"
 #include "DbClientManager.h"
@@ -687,6 +688,10 @@ void HttpAppFrameworkImpl::run()
     // However, we should consider other components.
     ioLoopThreadPool_->start();
     getLoop()->loop();
+    if (listenerShutdownThread_.joinable())
+    {
+        listenerShutdownThread_.join();
+    }
 }
 
 HttpAppFramework &HttpAppFrameworkImpl::setUploadPath(
@@ -1076,8 +1081,52 @@ void HttpAppFrameworkImpl::quit()
                 loop->quit();
             }
             ioLoopThreadPool_->wait();
+        getLoop()->queueInLoop([this]() { drainRequests(); });
+    }
+}
+
+void HttpAppFrameworkImpl::drainRequests()
+{
+    auto ioLoops = ioLoopThreadPool_->getLoops();
+    auto pending = std::make_shared<std::atomic<size_t>>(ioLoops.size());
+    for (auto *loop : ioLoops)
+    {
+        loop->queueInLoop([this, loop, pending]() {
+            HttpServer::drainRequests(loop, [this, pending]() {
+                if (pending->fetch_sub(1) == 1)
+                {
+                    getLoop()->queueInLoop([this]() { stopListeners(); });
+                }
+            });
         });
     }
+}
+
+void HttpAppFrameworkImpl::stopListeners()
+{
+    // TcpServer::stop() waits on I/O loops that can run user disconnect
+    // callbacks.
+    listenerShutdownThread_ = std::thread([this]() {
+        listenerManagerPtr_->stopListening(ioLoopThreadPool_->getLoops());
+        getLoop()->queueInLoop([this]() { finishShutdown(); });
+    });
+}
+
+void HttpAppFrameworkImpl::finishShutdown()
+{
+    // Release members in the reverse order of initialization.
+    listenerManagerPtr_.reset();
+    StaticFileRouter::instance().reset();
+    HttpControllersRouter::instance().reset();
+    pluginsManagerPtr_.reset();
+    redisClientManagerPtr_.reset();
+    dbClientManagerPtr_.reset();
+    for (auto *loop : ioLoopThreadPool_->getLoops())
+    {
+        loop->quit();
+    }
+    ioLoopThreadPool_->wait();
+    getLoop()->quit();
 }
 
 const HttpResponsePtr &HttpAppFrameworkImpl::getCustom404Page()
