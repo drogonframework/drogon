@@ -68,12 +68,8 @@ void ListenerManager::addListener(
 
 std::vector<trantor::InetAddress> ListenerManager::getListeners() const
 {
-    std::vector<trantor::InetAddress> listeners;
-    for (auto &server : servers_)
-    {
-        listeners.emplace_back(server->address());
-    }
-    return listeners;
+    // Not read from servers_, which can be shutting down.
+    return addresses_;
 }
 
 void ListenerManager::createListeners(
@@ -199,6 +195,10 @@ void ListenerManager::createListeners(
         }
     }
 #endif
+    for (auto &server : servers_)
+    {
+        addresses_.emplace_back(server->address());
+    }
 }
 
 void ListenerManager::startListening()

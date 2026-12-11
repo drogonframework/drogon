@@ -101,6 +101,7 @@ class ListenerManager : public trantor::NonCopyable
 
     std::vector<ListenerInfo> listeners_;
     std::vector<std::shared_ptr<HttpServer>> servers_;
+    std::vector<trantor::InetAddress> addresses_;
 
     // should have value when and only when on OS that one port can only be
     // listened by one thread

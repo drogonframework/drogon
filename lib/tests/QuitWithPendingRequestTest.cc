@@ -169,6 +169,13 @@ int main()
         {
             if (synchronousRequest(0.1) != ReqResult::Timeout)
                 fail("disconnect callback could not use the main loop");
+            // The main loop keeps running while the listeners are closed.
+            std::promise<void> listed;
+            app().getLoop()->queueInLoop([&listed]() {
+                app().getListeners();
+                listed.set_value();
+            });
+            listed.get_future().wait();
             disconnectFinished = true;
         }
     });
