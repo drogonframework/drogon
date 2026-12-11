@@ -49,7 +49,7 @@ class ListenerManager : public trantor::NonCopyable
         const std::vector<std::pair<std::string, std::string>> &sslConfCmds,
         const std::vector<trantor::EventLoop *> &ioLoops);
     void startListening();
-    void stopListening();
+    void stopListening(const std::vector<trantor::EventLoop *> &ioLoops);
 
     void setBeforeListenSockOptCallback(std::function<void(int)> cb)
     {

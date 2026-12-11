@@ -16,6 +16,7 @@
 #include <drogon/config.h>
 #include <fcntl.h>
 #include <trantor/utils/Logger.h>
+#include <future>
 #include "HttpAppFrameworkImpl.h"
 #include "HttpServer.h"
 #ifndef _WIN32
@@ -208,17 +209,24 @@ void ListenerManager::startListening()
     }
 }
 
-void ListenerManager::stopListening()
+void ListenerManager::stopListening(const std::vector<EventLoop *> &ioLoops)
 {
     for (auto &serverPtr : servers_)
     {
         serverPtr->stop();
     }
+    // TcpServer::stop() queues connection closes on the I/O loops.
+    for (auto *loop : ioLoops)
+    {
+        std::promise<void> closed;
+        loop->queueInLoop([&closed]() { closed.set_value(); });
+        closed.get_future().wait();
+    }
     if (listeningThread_)
     {
         auto loop = listeningThread_->getLoop();
         assert(!loop->isInLoopThread());
-        loop->quit();
+        loop->queueInLoop([loop]() { loop->quit(); });
         listeningThread_->wait();
     }
 }

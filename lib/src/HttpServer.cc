@@ -16,6 +16,8 @@
 #include <drogon/HttpResponse.h>
 #include <drogon/utils/Utilities.h>
 #include <trantor/utils/Logger.h>
+#include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -45,6 +47,43 @@
 using namespace std::placeholders;
 using namespace drogon;
 using namespace trantor;
+
+static const std::shared_ptr<std::atomic<size_t>> &requestsInFlight()
+{
+    thread_local const auto count = std::make_shared<std::atomic<size_t>>(0);
+    return count;
+}
+
+namespace drogon
+{
+class PendingHttpRequest
+{
+  public:
+    PendingHttpRequest() : count_(requestsInFlight())
+    {
+        count_->fetch_add(1, std::memory_order_relaxed);
+    }
+
+    PendingHttpRequest(PendingHttpRequest &&) = default;
+
+    ~PendingHttpRequest()
+    {
+        if (count_)
+        {
+            count_->fetch_sub(1, std::memory_order_release);
+        }
+    }
+
+  private:
+    std::shared_ptr<std::atomic<size_t>> count_;
+};
+}  // namespace drogon
+
+struct PendingResponse
+{
+    PendingHttpRequest request;
+    std::atomic<bool> started{false};
+};
 
 static inline bool isWebSocket(const HttpRequestImplPtr &req);
 static bool isValidWebSocketKey(std::string_view key);
@@ -113,6 +152,20 @@ void HttpServer::stop()
     server_.stop();
 }
 
+void HttpServer::drainRequests(EventLoop *loop, std::function<void()> drained)
+{
+    loop->assertInLoopThread();
+    if (requestsInFlight()->load(std::memory_order_acquire) == 0)
+    {
+        drained();
+        return;
+    }
+    loop->runAfter(std::chrono::milliseconds(10),
+                   [loop, drained = std::move(drained)]() mutable {
+                       drainRequests(loop, std::move(drained));
+                   });
+}
+
 void HttpServer::onConnection(const TcpConnectionPtr &conn)
 {
     if (conn->connected())
@@ -153,6 +206,7 @@ void HttpServer::onConnection(const TcpConnectionPtr &conn)
                     std::make_exception_ptr(
                         StreamError(StreamErrorCode::kConnectionBroken,
                                     "Connection closed")));
+                requestParser->setPendingStream(nullptr);
             }
             conn->clearContext();
         }
@@ -186,6 +240,11 @@ void HttpServer::onMessage(const TcpConnectionPtr &conn, MsgBuffer *buf)
         }
 
         auto &req = requestParser->requestImpl();
+        if (!app().isRunning() && !req->isProcessingStarted())
+        {
+            buf->retrieveAll();
+            break;
+        }
         // if stream mode enabled, parseRequest() may return >0 multiple times
         // for the same request
         int parseRes = requestParser->parseRequest(buf);
@@ -201,6 +260,7 @@ void HttpServer::onMessage(const TcpConnectionPtr &conn, MsgBuffer *buf)
                 // also be sent by user.
                 req->streamError(std::make_exception_ptr(
                     StreamError(StreamErrorCode::kBadRequest, "Bad request")));
+                requestParser->setPendingStream(nullptr);
             }
             else if (parseRes != -1)
             {
@@ -272,7 +332,7 @@ struct CallbackParamPack
     std::shared_ptr<bool> loopFlag_;
     std::shared_ptr<HttpRequestParser> requestParser_;
     bool isHeadMethod_;
-    std::atomic<bool> responseSent_{false};
+    PendingResponse response_;
 };
 
 void HttpServer::onRequests(
@@ -281,6 +341,10 @@ void HttpServer::onRequests(
     const std::shared_ptr<HttpRequestParser> &requestParser)
 {
     assert(!requests.empty());
+    if (!app().isRunning())
+    {
+        return;
+    }
 
     // A WebSocket upgrade may arrive after earlier HTTP requests on the same
     // keep-alive connection. Reverse proxies commonly reuse their upstream
@@ -298,10 +362,14 @@ void HttpServer::onRequests(
         {
             auto wsConn = std::make_shared<WebSocketConnectionImpl>(conn);
             wsConn->setPingMessage("", std::chrono::seconds{30});
+            auto pending = std::make_shared<PendingResponse>();
             onWebsocketRequest(
                 req,
-                [conn, wsConn, requestParser, req](
+                [conn, wsConn, requestParser, req, pending](
                     const HttpResponsePtr &resp0) mutable {
+                    if (pending->started.exchange(true))
+                        return;
+                    auto request = std::move(pending->request);
                     if (conn->connected())
                     {
                         auto resp = HttpAppFrameworkImpl::instance()
@@ -356,6 +424,10 @@ void HttpServer::onRequests(
 
     for (auto &req : requests)
     {
+        if (!app().isRunning())
+        {
+            break;
+        }
         req->startProcessing();
         bool isHeadMethod = (req->method() == Head);
         if (isHeadMethod)
@@ -378,6 +450,13 @@ void HttpServer::onRequests(
         bool respReady{false};
         auto paramPack = std::make_shared<CallbackParamPack>(
             conn, req, loopFlagPtr, requestParser, isHeadMethod);
+
+        if (req == requestParser->requestImpl() &&
+            req->streamStatus() == ReqStreamStatus::Open)
+        {
+            requestParser->setPendingStream(
+                std::make_shared<PendingHttpRequest>());
+        }
 
         auto errResp = tryDecompressRequest(req);
         if (errResp)
@@ -809,13 +888,16 @@ void HttpServer::handleResponse(
 
     if (!response)
         return;
-    if (!conn->connected())
-        return;
 
-    if (paramPack->responseSent_.exchange(true, std::memory_order_acq_rel))
+    if (paramPack->response_.started.exchange(true, std::memory_order_acq_rel))
     {
         LOG_ERROR << "Sending more than 1 response for request. "
                      "Ignoring later response";
+        return;
+    }
+    if (!conn->connected())
+    {
+        auto pending = std::move(paramPack->response_.request);
         return;
     }
 
@@ -828,6 +910,7 @@ void HttpServer::handleResponse(
     auto newResp = getCompressedResponse(req, resp, isHeadMethod);
     if (conn->getLoop()->isInLoopThread())
     {
+        auto pending = std::move(paramPack->response_.request);
         /*
          * A client that supports persistent connections MAY
          * "pipeline" its requests (i.e., send multiple requests
@@ -862,12 +945,15 @@ void HttpServer::handleResponse(
     else
     {
         conn->getLoop()->queueInLoop(
-            [conn, req, requestParser, newResp = std::move(newResp)]() mutable {
+            [paramPack, newResp = std::move(newResp)]() mutable {
+                auto pending = std::move(paramPack->response_.request);
+                auto &conn = paramPack->conn_;
                 if (!conn->connected())
                 {
                     return;
                 }
-                if (requestParser->pushResponseToPipelining(req,
+                auto &requestParser = paramPack->requestParser_;
+                if (requestParser->pushResponseToPipelining(paramPack->req_,
                                                             std::move(newResp)))
                 {
                     std::vector<std::pair<HttpResponsePtr, bool>> responses;
