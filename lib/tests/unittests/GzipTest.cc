@@ -317,3 +317,27 @@ DROGON_TEST(Gzip)
     auto decompressStr = utils::gzipDecompress(ret.data(), ret.length());
     CHECK(inStr == decompressStr);
 }
+
+DROGON_TEST(GzipMultiMember)
+{
+    // RFC 1952: a gzip stream is a series of members. All of them must be
+    // decompressed, not only the first one.
+    const std::string first(100000, 'a');
+    const std::string second = "second member";
+    const auto gz1 = utils::gzipCompress(first.data(), first.size());
+    const auto gz2 = utils::gzipCompress(second.data(), second.size());
+    REQUIRE(!gz1.empty());
+    REQUIRE(!gz2.empty());
+
+    const auto concatenated = gz1 + gz2;
+    CHECK(utils::gzipDecompress(concatenated.data(), concatenated.size()) ==
+          first + second);
+
+    const auto threeMembers = gz2 + gz1 + gz2;
+    CHECK(utils::gzipDecompress(threeMembers.data(), threeMembers.size()) ==
+          second + first + second);
+
+    // Trailing data that is not another gzip member is still ignored.
+    const auto trailing = gz2 + "garbage";
+    CHECK(utils::gzipDecompress(trailing.data(), trailing.size()) == second);
+}
