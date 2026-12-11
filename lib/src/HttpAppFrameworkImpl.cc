@@ -1059,6 +1059,14 @@ void HttpAppFrameworkImpl::quit()
 {
     if (getLoop()->isRunning() && running_.exchange(false))
     {
+        getLoop()->queueInLoop([this]() {
+            for (auto &adv : quitAdvices_)
+            {
+                adv();
+            }
+            quitAdvices_.clear();
+        });
+
         getLoop()->queueInLoop([this]() { drainRequests(); });
     }
 }
