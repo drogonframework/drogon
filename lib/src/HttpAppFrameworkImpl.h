@@ -136,6 +136,13 @@ class HttpAppFrameworkImpl final : public HttpAppFramework
         return *this;
     }
 
+    HttpAppFramework &registerQuitAdvice(
+        const std::function<void()> &advice) override
+    {
+        quitAdvices_.emplace_back(advice);
+        return *this;
+    }
+
     HttpAppFramework &registerNewConnectionAdvice(
         const std::function<bool(const trantor::InetAddress &,
                                  const trantor::InetAddress &)> &advice)
@@ -774,6 +781,7 @@ class HttpAppFrameworkImpl final : public HttpAppFramework
     bool enableDateHeader_{true};
     bool reusePort_{false};
     std::vector<std::function<void()>> beginningAdvices_;
+    std::vector<std::function<void()>> quitAdvices_;
 
     ExceptionHandler exceptionHandler_{defaultExceptionHandler};
     bool enableCompressedRequest_{false};

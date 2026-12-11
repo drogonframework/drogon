@@ -1055,6 +1055,13 @@ void HttpAppFrameworkImpl::quit()
     if (getLoop()->isRunning() && running_.exchange(false))
     {
         getLoop()->queueInLoop([this]() {
+            for (auto &adv : quitAdvices_)
+            {
+                adv();
+            }
+            quitAdvices_.clear();
+        });
+        getLoop()->queueInLoop([this]() {
             // Release members in the reverse order of initialization
             listenerManagerPtr_->stopListening();
             listenerManagerPtr_.reset();
