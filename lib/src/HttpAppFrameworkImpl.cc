@@ -21,6 +21,7 @@
 #include <json/json.h>
 #include <trantor/utils/AsyncFileLogger.h>
 #include <algorithm>
+#include <atomic>
 #include "AOPAdvice.h"
 #include "ConfigLoader.h"
 #include "DbClientManager.h"
@@ -1054,7 +1055,7 @@ void HttpAppFrameworkImpl::quit()
 {
     if (getLoop()->isRunning() && running_.exchange(false))
     {
-        getLoop()->queueInLoop([this]() {
+        auto shutdown = [this]() {
             // Release members in the reverse order of initialization
             listenerManagerPtr_->stopListening();
             listenerManagerPtr_.reset();
@@ -1069,6 +1070,24 @@ void HttpAppFrameworkImpl::quit()
                 loop->quit();
             }
             ioLoopThreadPool_->wait();
+        };
+        getLoop()->queueInLoop([this, shutdown]() {
+            // shutdown() blocks the main loop on the IO threads, but an IO
+            // thread may be waiting for the main loop, for example in a
+            // synchronous sendRequest(). Start it only once every IO loop has
+            // responded.
+            auto ioLoops = ioLoopThreadPool_->getLoops();
+            auto pending =
+                std::make_shared<std::atomic<size_t>>(ioLoops.size());
+            for (trantor::EventLoop *loop : ioLoops)
+            {
+                loop->queueInLoop([this, pending, shutdown]() {
+                    if (pending->fetch_sub(1) == 1)
+                    {
+                        getLoop()->queueInLoop(shutdown);
+                    }
+                });
+            }
         });
     }
 }
