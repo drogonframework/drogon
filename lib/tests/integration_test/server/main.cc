@@ -1,4 +1,5 @@
 
+#include "QuitAdviceTest.h"
 #include "BeginAdviceTest.h"
 #include "CustomCtrl.h"
 #include "CustomHeaderFilter.h"
@@ -447,6 +448,20 @@ int main()
 
     app().registerBeginningAdvice(
         []() { BeginAdviceTest::setContent("DrogonReady"); });
+
+    app().addPlugin("QuitAdviceTest", {}, {});
+    app().addDbClient(orm::Sqlite3Config{1, ":memory:", "default", -1.0, {}});
+    app().registerQuitAdvice([]() {
+        if(app().getListeners().empty())
+            throw std::runtime_error("Listeners not open in quit advice!");
+
+        if(!app().getDbClient().get())
+            throw std::runtime_error("dbClient closed in quit advice!");
+        else if(!app().getDbClient()->hasAvailableConnections())
+            throw std::runtime_error("dbClient closed in quit advice!");
+
+        QuitAdviceTest::onQuitAdviced();
+    });
 
     app().run();
 }

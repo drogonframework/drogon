@@ -112,6 +112,7 @@ if (BUILD_CTL)
       integration_test/server/MethodTest.cc
       integration_test/server/RangeTestController.cc
       integration_test/server/BeginAdviceTest.cc
+      integration_test/server/QuitAdviceTest.cc
       integration_test/server/MiddlewareTest.cc
       integration_test/server/RequestStreamTestCtrl.cc
       integration_test/server/CspBasicTest.cc
