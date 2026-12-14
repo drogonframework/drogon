@@ -82,7 +82,7 @@ class HttpController : public DrObject<T>, public HttpControllerBase
             std::string::size_type pos;
             while ((pos = path.find("::")) != std::string::npos)
             {
-                path.replace(pos, 2, "/");
+                path.replace(pos, 2, 1, '/');
             }
             if (pattern.empty() || pattern[0] == '/')
                 app().registerHandler(path + pattern,
