@@ -20,6 +20,7 @@ class QuitAdviceTest : public Plugin<QuitAdviceTest>
     void shutdown() override;
 
     static void onQuitAdviced();
+
   private:
     /// Tracks if quit advice runs and runs exactly once
     static bool wasExecuted_;

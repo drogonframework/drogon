@@ -22,7 +22,7 @@ void QuitAdviceTest::shutdown()
 void QuitAdviceTest::onQuitAdviced()
 {
     // Ensure quit advice only ran once
-    if(wasExecuted_)
+    if (wasExecuted_)
         throw std::runtime_error("Quit advice ran twice!");
     wasExecuted_ = true;
 }

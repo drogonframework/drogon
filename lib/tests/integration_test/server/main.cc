@@ -452,12 +452,12 @@ int main()
     app().addPlugin("QuitAdviceTest", {}, {});
     app().addDbClient(orm::Sqlite3Config{1, ":memory:", "default", -1.0, {}});
     app().registerQuitAdvice([]() {
-        if(app().getListeners().empty())
+        if (app().getListeners().empty())
             throw std::runtime_error("Listeners not open in quit advice!");
 
-        if(!app().getDbClient().get())
+        if (!app().getDbClient().get())
             throw std::runtime_error("dbClient closed in quit advice!");
-        else if(!app().getDbClient()->hasAvailableConnections())
+        else if (!app().getDbClient()->hasAvailableConnections())
             throw std::runtime_error("dbClient closed in quit advice!");
 
         QuitAdviceTest::onQuitAdviced();
