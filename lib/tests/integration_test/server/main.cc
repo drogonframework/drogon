@@ -462,6 +462,10 @@ int main()
 
         QuitAdviceTest::onQuitAdviced();
     });
+    app().registerQuitAdvice([]() { throw 1; });
+    app().registerQuitAdvice([]() {
+        throw std::runtime_error("This message should be printed along with an unknown exception");
+    });
 
     app().run();
 }
