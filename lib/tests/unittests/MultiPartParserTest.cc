@@ -140,6 +140,31 @@ DROGON_TEST(MultiPartDispositionParametersAreOrderIndependent)
     CHECK(header.filename == "file.txt");
 }
 
+DROGON_TEST(MultiPartParserEmptyFileInput)
+{
+    // A browser sends a file input with no file selected as a part with an
+    // empty filename and no content. The other fields must still be parsed.
+    auto req = drogon::HttpRequest::newHttpRequest();
+    req->setMethod(drogon::Post);
+    req->addHeader("content-type", "multipart/form-data; boundary=12345");
+    req->setBody(
+        "--12345\r\n"
+        "Content-Disposition: form-data; name=\"cover\"; filename=\"\"\r\n"
+        "Content-Type: application/octet-stream\r\n"
+        "\r\n"
+        "\r\n"
+        "--12345\r\n"
+        "Content-Disposition: form-data; name=\"title\"\r\n"
+        "\r\n"
+        "drogon\r\n"
+        "--12345--");
+    drogon::MultiPartParser parser;
+    CHECK(parser.parse(req) == 0);
+    CHECK(parser.getFiles().empty());
+    CHECK(parser.getParameters().size() == 1);
+    CHECK(parser.getParameters().at("title") == "drogon");
+}
+
 DROGON_TEST(MultiPartStreamParser)
 {
     static const std::string ct = "multipart/form-data; boundary=\"12345\"";

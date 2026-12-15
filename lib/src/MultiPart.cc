@@ -122,6 +122,12 @@ int MultiPartParser::parseEntity(const HttpRequestPtr &req,
                 parameters_.emplace(name, std::string(headEnd + 2, end));
                 return 0;
             }
+            else if (fileNameValue.empty() && end - headEnd == 2)
+            {
+                // A file input with no file selected: browsers send an empty
+                // filename and no content. Skip the part.
+                return 0;
+            }
             else
             {
                 std::string fName{fileNameValue};
