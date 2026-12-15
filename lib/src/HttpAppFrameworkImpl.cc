@@ -1060,14 +1060,19 @@ void HttpAppFrameworkImpl::quit()
     if (getLoop()->isRunning() && running_.exchange(false))
     {
         getLoop()->queueInLoop([this]() {
-            const auto advices = std::move(quitAdvices_);
-            for (auto &adv : advices)
+            const auto quitAdviceItems = std::move(quitAdvices_);
+            for (auto &adv : quitAdviceItems)
             {
-                try {
+                try
+                {
                     adv();
-                } catch(const std::exception& e) {
+                }
+                catch(const std::exception& e)
+                {
                     LOG_ERROR << "Exception in quit advice: " << e.what();
-                } catch(...) {
+                }
+                catch(...)
+                {
                     LOG_ERROR << "Unknown exception in quit advice.";
                 }
             }

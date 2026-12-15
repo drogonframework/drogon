@@ -15,7 +15,7 @@ void QuitAdviceTest::initAndStart(const Json::Value &config)
 void QuitAdviceTest::shutdown()
 {
     // Ensure quit advice ran at all
-    if(!wasExecuted_)
+    if (!wasExecuted_)
         throw std::runtime_error("Quit advice did not run!");
 }
 
