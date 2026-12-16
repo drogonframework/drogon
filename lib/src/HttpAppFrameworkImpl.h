@@ -237,12 +237,12 @@ class HttpAppFrameworkImpl final : public HttpAppFramework
         return *this;
     }
 
-    SessionPtr getSessionById(std::string sessionId)
+    SessionPtr getSessionById(std::string sessionId) override
     {
         return sessionManagerPtr_->getSession(sessionId, false);
     }
 
-    SessionPtr setSessionById(std::string sessionId)
+    SessionPtr setSessionById(std::string sessionId) override
     {
         return sessionManagerPtr_->getSession(sessionId, true);
     }
