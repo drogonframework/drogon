@@ -277,6 +277,13 @@ class DROGON_EXPORT HttpAppFramework : public trantor::NonCopyable
     virtual HttpAppFramework &registerBeginningAdvice(
         const std::function<void()> &advice) = 0;
 
+    /// Register a quitting advice
+    /**
+     * @param advice is called before the main event loop starts ending.
+     */
+    virtual HttpAppFramework &registerQuitAdvice(
+        const std::function<void()> &advice) = 0;
+
     /// Register an advice for new connections
     /**
      * @param advice is called immediately when a new connection is
