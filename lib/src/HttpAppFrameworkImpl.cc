@@ -1067,11 +1067,11 @@ void HttpAppFrameworkImpl::quit()
                 {
                     adv();
                 }
-                catch(const std::exception& e)
+                catch (const std::exception &e)
                 {
                     LOG_ERROR << "Exception in quit advice: " << e.what();
                 }
-                catch(...)
+                catch (...)
                 {
                     LOG_ERROR << "Unknown exception in quit advice.";
                 }
