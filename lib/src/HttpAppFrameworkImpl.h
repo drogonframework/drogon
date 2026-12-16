@@ -237,6 +237,16 @@ class HttpAppFrameworkImpl final : public HttpAppFramework
         return *this;
     }
 
+    SessionPtr getSessionById(std::string sessionId)
+    {
+        return sessionManagerPtr_->getSession(sessionId, false);
+    }
+
+    SessionPtr setSessionById(std::string sessionId)
+    {
+        return sessionManagerPtr_->getSession(sessionId, true);
+    }
+
     const std::string &getDocumentRoot() const override
     {
         return rootPath_;
