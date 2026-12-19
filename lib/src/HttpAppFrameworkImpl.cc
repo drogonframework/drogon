@@ -933,6 +933,16 @@ nosql::RedisClientPtr HttpAppFrameworkImpl::getFastRedisClient(
     return redisClientManagerPtr_->getFastRedisClient(name);
 }
 
+bool HttpAppFrameworkImpl::hasRedisClient(const std::string &name) const
+{
+    return redisClientManagerPtr_->hasRedisClient(name);
+}
+
+bool HttpAppFrameworkImpl::hasFastRedisClient(const std::string &name) const
+{
+    return redisClientManagerPtr_->hasFastRedisClient(name);
+}
+
 // deprecated
 HttpAppFramework &HttpAppFrameworkImpl::createDbClient(
     const std::string &dbType,
