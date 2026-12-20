@@ -308,11 +308,16 @@ void DbClientLockFree::makeTrans(
         type_,
         conn,
         std::function<void(bool)>(),
-        [weakThis, conn]() {
+        [weakThis, weakConn = std::weak_ptr<DbConnection>(conn)]() {
+            // The callback is stored as the connection's idle callback, so a
+            // strong capture would form a cycle that leaks the connection when
+            // closeAll() runs before the cycle is broken.
             auto thisPtr = weakThis.lock();
             if (!thisPtr)
                 return;
-
+            auto conn = weakConn.lock();
+            if (!conn)
+                return;
             if (conn->status() == ConnectStatus::Bad)
             {
                 return;
