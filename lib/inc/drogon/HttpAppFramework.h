@@ -1465,6 +1465,22 @@ class DROGON_EXPORT HttpAppFramework : public trantor::NonCopyable
     virtual nosql::RedisClientPtr getFastRedisClient(
         const std::string &name = "default") = 0;
 
+    /// Return true if a redis client with the given name has been configured
+    /**
+     * @note
+     * This method must be called after the framework has been run.
+     */
+    virtual bool hasRedisClient(const std::string &name = "default") const = 0;
+
+    /// Return true if a 'fast' redis client with the given name has been
+    /// configured
+    /**
+     * @note
+     * This method must be called after the framework has been run.
+     */
+    virtual bool hasFastRedisClient(
+        const std::string &name = "default") const = 0;
+
     /**
      * @brief Set the maximum stack depth of the json parser when reading a json
      * string, the default value is 1000.

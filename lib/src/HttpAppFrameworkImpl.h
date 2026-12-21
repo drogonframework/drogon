@@ -602,6 +602,8 @@ class HttpAppFrameworkImpl final : public HttpAppFramework
                                         const std::string &username) override;
     nosql::RedisClientPtr getRedisClient(const std::string &name) override;
     nosql::RedisClientPtr getFastRedisClient(const std::string &name) override;
+    bool hasRedisClient(const std::string &name) const override;
+    bool hasFastRedisClient(const std::string &name) const override;
     std::vector<trantor::InetAddress> getListeners() const override;
 
     inline static HttpAppFrameworkImpl &instance()
