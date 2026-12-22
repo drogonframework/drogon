@@ -218,11 +218,10 @@ DROGON_TEST(CloseConnectionHttp10KeepAliveTest)
 }
 
 // The Connection header is a list of case-insensitive options, so "close" must
-// be recognized in any case and next to other options. Perl's LWP, for example,
-// sends "Connection: TE, close".
+// be recognized in any case and next to other options.
 DROGON_TEST(CloseConnectionHeaderOptionsTest)
 {
-    for (const std::string value : {"Close", "TE, close", "close, TE"})
+    for (const std::string value : {"Close", "Foo, close", "close, Foo"})
     {
         const std::string request =
             "GET /api/v1/keepalive_probe HTTP/1.1\r\n"
@@ -241,7 +240,7 @@ DROGON_TEST(CloseConnectionHeaderOptionsTest)
     const std::string request =
         "GET /api/v1/keepalive_probe HTTP/1.0\r\n"
         "Host: 127.0.0.1:8848\r\n"
-        "Connection: TE, Keep-alive\r\n\r\n";
+        "Connection: Foo, Keep-alive\r\n\r\n";
 
     auto result = exchange({request, request});
 

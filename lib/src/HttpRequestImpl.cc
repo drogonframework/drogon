@@ -545,7 +545,7 @@ bool HttpRequestImpl::addHeader(std::string_view line)
                 if (field == "connection")
                 {
                     // RFC 9110 section 7.6.1: the value is a list of
-                    // case-insensitive options, e.g. "TE, close".
+                    // case-insensitive options, e.g. "Foo, Close".
                     if (containsHttpToken(value, "close"))
                     {
                         keepAlive_ = false;
