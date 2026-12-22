@@ -544,13 +544,14 @@ bool HttpRequestImpl::addHeader(std::string_view line)
             {
                 if (field == "connection")
                 {
-                    if (version_ == Version::kHttp11)
+                    // RFC 9110 section 7.6.1: the value is a list of
+                    // case-insensitive options, e.g. "Foo, Close".
+                    if (containsHttpToken(value, "close"))
                     {
-                        if (value.length() == 5 && value == "close")
-                            keepAlive_ = false;
+                        keepAlive_ = false;
                     }
-                    else if (value.length() == 10 &&
-                             (value == "Keep-Alive" || value == "keep-alive"))
+                    else if (version_ == Version::kHttp10 &&
+                             containsHttpToken(value, "keep-alive"))
                     {
                         keepAlive_ = true;
                     }
