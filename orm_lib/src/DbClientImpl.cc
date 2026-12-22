@@ -317,43 +317,49 @@ void DbClientImpl::makeTrans(
         type_,
         conn,
         std::function<void(bool)>(),
-        [weakThis, conn]() {
+        [weakThis, weakConn = std::weak_ptr<DbConnection>(conn)]() {
+            // The callback is stored as the connection's idle callback, so a
+            // strong capture would form a cycle that leaks the connection when
+            // closeAll() runs before the cycle is broken.
             auto thisPtr = weakThis.lock();
             if (!thisPtr)
                 return;
-            if (conn->status() == ConnectStatus::Bad)
+            auto connPtr = weakConn.lock();
+            if (!connPtr)
+                return;
+            if (connPtr->status() == ConnectStatus::Bad)
             {
                 return;
             }
             {
                 std::lock_guard<std::mutex> guard(thisPtr->connectionsMutex_);
-                if (thisPtr->connections_.find(conn) ==
+                if (thisPtr->connections_.find(connPtr) ==
                     thisPtr->connections_.end())
                 {
                     // connection is broken and removed
-                    assert(thisPtr->busyConnections_.find(conn) ==
+                    assert(thisPtr->busyConnections_.find(connPtr) ==
                                thisPtr->busyConnections_.end() &&
-                           thisPtr->readyConnections_.find(conn) ==
+                           thisPtr->readyConnections_.find(connPtr) ==
                                thisPtr->readyConnections_.end());
 
                     return;
                 }
             }
-            conn->loop()->queueInLoop([weakThis, conn]() {
+            connPtr->loop()->queueInLoop([weakThis, connPtr]() {
                 auto thisPtr = weakThis.lock();
                 if (!thisPtr)
                     return;
-                std::weak_ptr<DbConnection> weakConn = conn;
-                conn->setIdleCallback([weakThis, weakConn]() {
+                std::weak_ptr<DbConnection> weakIdleConn = connPtr;
+                connPtr->setIdleCallback([weakThis, weakIdleConn]() {
                     auto thisPtr = weakThis.lock();
                     if (!thisPtr)
                         return;
-                    auto connPtr = weakConn.lock();
-                    if (!connPtr)
+                    auto idleConnPtr = weakIdleConn.lock();
+                    if (!idleConnPtr)
                         return;
-                    thisPtr->handleNewTask(connPtr);
+                    thisPtr->handleNewTask(idleConnPtr);
                 });
-                thisPtr->handleNewTask(conn);
+                thisPtr->handleNewTask(connPtr);
             });
         },
         transType);
