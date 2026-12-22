@@ -217,6 +217,39 @@ DROGON_TEST(CloseConnectionHttp10KeepAliveTest)
     CHECK(result->serverClosed == false);
 }
 
+// The Connection header is a list of case-insensitive options, so "close" must
+// be recognized in any case and next to other options. Perl's LWP, for example,
+// sends "Connection: TE, close".
+DROGON_TEST(CloseConnectionHeaderOptionsTest)
+{
+    for (const std::string value : {"Close", "TE, close", "close, TE"})
+    {
+        const std::string request =
+            "GET /api/v1/keepalive_probe HTTP/1.1\r\n"
+            "Host: 127.0.0.1:8848\r\n"
+            "Connection: " +
+            value + "\r\n\r\n";
+
+        auto result = exchange({request, request});
+
+        REQUIRE(result != nullptr);
+        CHECK(result->data.find("connection: close\r\n") != std::string::npos);
+        CHECK(result->responses == 1);
+        CHECK(result->serverClosed == true);
+    }
+
+    const std::string request =
+        "GET /api/v1/keepalive_probe HTTP/1.0\r\n"
+        "Host: 127.0.0.1:8848\r\n"
+        "Connection: TE, Keep-alive\r\n\r\n";
+
+    auto result = exchange({request, request});
+
+    REQUIRE(result != nullptr);
+    CHECK(result->responses == 2);
+    CHECK(result->serverClosed == false);
+}
+
 // The cached 404 response object is reused across requests. One client sending
 // "Connection: close" must not leave that shared object permanently marked as
 // close-on-send for every later client.
