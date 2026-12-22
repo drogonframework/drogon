@@ -50,6 +50,16 @@ if(ZSTD_FOUND)
   set(UNITTEST_SOURCES ${UNITTEST_SOURCES} unittests/ZstdTest.cc)
 endif()
 
+if(DROGON_FOUND_SQLite3)
+  set(UNITTEST_SOURCES ${UNITTEST_SOURCES}
+                       unittests/OrmSqlite3ParameterSafetyTest.cc)
+endif()
+
+if(pg_FOUND)
+  set(UNITTEST_SOURCES ${UNITTEST_SOURCES}
+                       unittests/OrmPostgresParameterSafetyTest.cc)
+endif()
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "MSVC" AND BUILD_SHARED_LIBS)
   set(UNITTEST_SOURCES ${UNITTEST_SOURCES} ../src/HttpUtils.cc)
   # HttpUtils.cc supplies private helpers to the tests. It also defines public
@@ -189,6 +199,8 @@ set_property(TARGET ${tests} PROPERTY CXX_EXTENSIONS OFF)
 
 ParseAndAddDrogonTests(unittest)
 ParseAndAddDrogonTests(cookie_same_site)
+set_tests_properties(CookieSameSite SessionRotationInvalidatesOldId
+                     PROPERTIES RESOURCE_LOCK cookie_same_site_port)
 ParseAndAddDrogonTests(real_ip_resolver)
 
 add_test(NAME quit_with_pending_request COMMAND quit_with_pending_request)
