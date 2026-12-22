@@ -286,6 +286,48 @@ DROGON_TEST(HttpRequestForwardCacheBody_DecompressedPassThroughLength)
     CHECK(extractBody(raw) == body);
 }
 
+DROGON_TEST(HttpRequestDecompressBody_MultiMemberGzip)
+{
+    // A gzip body may consist of several members (RFC 1952); all of them
+    // must end up in the decompressed body.
+    const std::string first = std::string(2048, 'A') + "first-member";
+    const std::string second = "second-member";
+    const auto compressed = utils::gzipCompress(first.data(), first.size()) +
+                            utils::gzipCompress(second.data(), second.size());
+
+    HttpRequestImpl req(nullptr);
+    req.setMethod(Post);
+    req.setVersion(Version::kHttp11);
+    req.setPath("/upload");
+    req.setBody(compressed);
+    req.addHeader("content-encoding", "gzip");
+    req.addHeader("content-length", std::to_string(compressed.size()));
+
+    REQUIRE(req.decompressBody() == StreamDecompressStatus::Ok);
+    CHECK(req.body() == first + second);
+    CHECK(req.getHeader("content-length") ==
+          std::to_string(first.size() + second.size()));
+}
+
+DROGON_TEST(HttpRequestDecompressBody_MultiMemberGzipTooLarge)
+{
+    // The body size limit applies to the sum of all gzip members.
+    // Each member is below the default 1 MiB limit, together they are not.
+    const std::string member(600 * 1024, 'B');
+    const auto gz = utils::gzipCompress(member.data(), member.size());
+    const auto compressed = gz + gz;
+
+    HttpRequestImpl req(nullptr);
+    req.setMethod(Post);
+    req.setVersion(Version::kHttp11);
+    req.setPath("/upload");
+    req.setBody(compressed);
+    req.addHeader("content-encoding", "gzip");
+    req.addHeader("content-length", std::to_string(compressed.size()));
+
+    CHECK(req.decompressBody() == StreamDecompressStatus::TooLarge);
+}
+
 DROGON_TEST(HttpRequestForwardCacheBody_CachedBodyWithCustomHeaders)
 {
     // Headers and cookies must continue to be serialized in addition to the
