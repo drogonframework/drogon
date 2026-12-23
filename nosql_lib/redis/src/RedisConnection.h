@@ -24,8 +24,11 @@
 #include <trantor/net/Resolver.h>
 #include <hiredis/async.h>
 #include <hiredis/hiredis.h>
+#include <cstddef>
+#include <cstring>
 #include <memory>
 #include <queue>
+#include <vector>
 
 #include "SubscribeContext.h"
 
@@ -76,19 +79,133 @@ class RedisConnection : public trantor::NonCopyable,
     static std::string getFormattedCommand(const std::string &command,
                                            va_list ap) noexcept(false)
     {
-        char *cmd{nullptr};
-        auto len = redisvFormatCommand(&cmd, command.c_str(), ap);
+        // Parse the command into argv, honoring quoted segments, then
+        // build the RESP request with redisFormatCommandArgv().
+        //
+        // hiredis's redisvFormatCommand splits on every space and keeps
+        // the quote characters, so `EVAL "redis.call('SET', KEYS[1], 1)"
+        // 1 aaa` was sent as several broken arguments (#2587). Here,
+        // double- and single-quoted segments stay one argument, with
+        // backslash escapes processed inside quotes (\n, \r, \t and
+        // \\x for any other x). Supported format specifiers are %s, %b
+        // and %%; anything else is an invalid format string.
+        std::vector<std::string> argv;
+        std::vector<size_t> argvlen;
+        std::string current;
+        bool argStarted = false;
+        auto flushArg = [&]() {
+            if (argStarted)
+            {
+                argv.push_back(current);
+                argvlen.push_back(current.size());
+                current.clear();
+                argStarted = false;
+            }
+        };
+        auto invalidFormat = []() {
+            throw RedisException(RedisErrorCode::kInternalError,
+                                 "Invalid format string");
+        };
+        for (size_t i = 0; i < command.size(); ++i)
+        {
+            const char c = command[i];
+            if (c == '"' || c == '\'')
+            {
+                const char quote = c;
+                argStarted = true;
+                ++i;
+                while (i < command.size() && command[i] != quote)
+                {
+                    if (command[i] == '\\' && i + 1 < command.size())
+                    {
+                        ++i;
+                        switch (command[i])
+                        {
+                            case 'n': current.push_back('\n'); break;
+                            case 'r': current.push_back('\r'); break;
+                            case 't': current.push_back('\t'); break;
+                            default: current.push_back(command[i]); break;
+                        }
+                    }
+                    else
+                    {
+                        current.push_back(command[i]);
+                    }
+                    ++i;
+                }
+            }
+            else if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+            {
+                flushArg();
+            }
+            else if (c == '%')
+            {
+                ++i;
+                if (i >= command.size())
+                {
+                    invalidFormat();
+                }
+                const char spec = command[i];
+                if (spec == '%')
+                {
+                    current.push_back('%');
+                    argStarted = true;
+                }
+                else if (spec == 's')
+                {
+                    const char *value = va_arg(ap, const char *);
+                    if (!value)
+                    {
+                        invalidFormat();
+                    }
+                    current.append(value);
+                    argStarted = true;
+                }
+                else if (spec == 'b')
+                {
+                    const char *value = va_arg(ap, const char *);
+                    const size_t len = va_arg(ap, size_t);
+                    if (!value)
+                    {
+                        invalidFormat();
+                    }
+                    current.append(value, len);
+                    argStarted = true;
+                }
+                else
+                {
+                    invalidFormat();
+                }
+            }
+            else
+            {
+                current.push_back(c);
+                argStarted = true;
+            }
+        }
+        flushArg();
+        if (argv.empty())
+        {
+            invalidFormat();
+        }
+        std::vector<const char *> argvPtrs;
+        argvPtrs.reserve(argv.size());
+        for (const auto &arg : argv)
+        {
+            argvPtrs.push_back(arg.data());
+        }
+        char *cmd = nullptr;
+        const long long len = redisFormatCommandArgv(
+            &cmd,
+            static_cast<int>(argv.size()),
+            argvPtrs.data(),
+            argvlen.data());
         if (len == -1)
         {
             throw RedisException(RedisErrorCode::kInternalError,
                                  "Out of memory");
         }
-        else if (len == -2)
-        {
-            throw RedisException(RedisErrorCode::kInternalError,
-                                 "Invalid format string");
-        }
-        else if (len <= 0)
+        if (len <= 0)
         {
             throw RedisException(RedisErrorCode::kInternalError,
                                  "Unknown format error");
