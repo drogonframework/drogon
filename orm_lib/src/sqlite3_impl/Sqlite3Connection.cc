@@ -383,7 +383,8 @@ int Sqlite3Connection::stmtStep(
                     break;
                 case SQLITE_FLOAT:
                     row.push_back(std::make_shared<std::string>(
-                        std::to_string(sqlite3_column_double(stmt, i))));
+                        drogon::utils::floatToString(
+                            sqlite3_column_double(stmt, i))));
                     break;
                 case SQLITE_TEXT:
                     row.push_back(std::make_shared<std::string>(

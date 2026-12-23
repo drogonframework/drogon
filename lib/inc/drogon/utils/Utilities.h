@@ -99,6 +99,11 @@ DROGON_EXPORT std::string binaryStringToHex(const unsigned char *ptr,
 /// Get a binary string from hexadecimal format
 DROGON_EXPORT std::string hexToBinaryString(const char *ptr, size_t length);
 
+/// Convert a floating-point value to a locale-independent, exact round-trip
+/// string without scientific notation.
+DROGON_EXPORT std::string floatToString(float value);
+DROGON_EXPORT std::string floatToString(double value);
+
 /// Get a binary vector from hexadecimal format
 DROGON_EXPORT std::vector<char> hexToBinaryVector(const char *ptr,
                                                   size_t length);

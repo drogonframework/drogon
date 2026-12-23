@@ -16,6 +16,12 @@
 #include <trantor/utils/Logger.h>
 #include <trantor/utils/Utilities.h>
 #include <drogon/config.h>
+#include <charconv>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
 #ifdef USE_BROTLI
 #include <brotli/decode.h>
 #include <brotli/encode.h>
@@ -1521,7 +1527,65 @@ const size_t fixedRandomNumber = []() {
     utils::secureRandomBytes(&res, sizeof(res));
     return res;
 }();
+
+template <typename T>
+std::string floatToStringImpl(T value)
+{
+    if (std::isnan(value))
+    {
+        return "nan";
+    }
+    if (std::isinf(value))
+    {
+        return std::signbit(value) ? "-inf" : "inf";
+    }
+    if (value == T(0))
+    {
+        return std::signbit(value) ? "-0" : "0";
+    }
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L && \
+    !defined(DROGON_TEST_FLOAT_TO_STRING_FALLBACK)
+    char buf[1024];
+    auto [ptr, ec] =
+        std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::fixed);
+    if (ec == std::errc())
+    {
+        return std::string(buf, ptr);
+    }
+#endif
+    int fracDigits = std::numeric_limits<T>::max_digits10;
+    const T absVal = std::abs(value);
+    if (absVal < T(1))
+    {
+        const int exp10 = static_cast<int>(std::floor(-std::log10(absVal)));
+        fracDigits = exp10 + std::numeric_limits<T>::max_digits10;
+    }
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss << std::fixed << std::setprecision(fracDigits) << value;
+    std::string res = oss.str();
+    const auto dotPos = res.find('.');
+    if (dotPos != std::string::npos)
+    {
+        const auto lastNonZero = res.find_last_not_of('0');
+        if (lastNonZero != std::string::npos && lastNonZero >= dotPos)
+        {
+            res.erase(lastNonZero == dotPos ? dotPos : lastNonZero + 1);
+        }
+    }
+    return res;
+}
 }  // namespace internal
+
+std::string floatToString(float value)
+{
+    return internal::floatToStringImpl(value);
+}
+
+std::string floatToString(double value)
+{
+    return internal::floatToStringImpl(value);
+}
 
 }  // namespace utils
 }  // namespace drogon
