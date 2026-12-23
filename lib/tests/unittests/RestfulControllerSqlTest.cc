@@ -84,3 +84,32 @@ DROGON_TEST(JsonCriteriaOnlyUsesKnownOperators)
                         filter("id", "= 1 OR 1=1 OR id =", "42")[0][0]),
                     std::runtime_error);
 }
+
+DROGON_TEST(JsonCriteriaRejectsMaliciousFieldNames)
+{
+    // The field name is interpolated directly into the generated SQL,
+    // so anything that is not a plain (possibly qualified) identifier
+    // must be rejected instead of producing injectable SQL.
+    CHECK_THROWS_AS(orm::Criteria(filter("id OR 1=1", "=", "42")[0][0]),
+                    std::runtime_error);
+    CHECK_THROWS_AS(orm::Criteria(
+                        filter("id; DROP TABLE users", "=", "42")[0][0]),
+                    std::runtime_error);
+    CHECK_THROWS_AS(orm::Criteria(filter("id desc", "=", "42")[0][0]),
+                    std::runtime_error);
+    CHECK_THROWS_AS(orm::Criteria(filter("1id", "=", "42")[0][0]),
+                    std::runtime_error);
+    CHECK_THROWS_AS(orm::Criteria(filter("", "=", "42")[0][0]),
+                    std::runtime_error);
+    CHECK_THROWS_AS(orm::Criteria(filter("users.", "=", "42")[0][0]),
+                    std::runtime_error);
+    CHECK_THROWS_AS(orm::Criteria(filter(".id", "=", "42")[0][0]),
+                    std::runtime_error);
+    CHECK_THROWS_AS(orm::Criteria(filter("id'", "=", "42")[0][0]),
+                    std::runtime_error);
+    // Plain and qualified identifiers still work.
+    CHECK(orm::Criteria(filter("_id", "=", "42")[0][0]).criteriaString() ==
+          "_id = $?");
+    CHECK(orm::Criteria(filter("users.user_id", "=", "42")[0][0])
+              .criteriaString() == "users.user_id = $?");
+}

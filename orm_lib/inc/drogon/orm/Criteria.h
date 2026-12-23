@@ -17,6 +17,7 @@
 #include <drogon/exports.h>
 #include <drogon/orm/SqlBinder.h>
 #include <assert.h>
+#include <cctype>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -66,6 +67,47 @@ inline CustomSql operator""_sql(const char *str, size_t)
 {
     return CustomSql(str);
 }
+
+namespace internal
+{
+/**
+ * @brief Whether the given string is a plain (possibly qualified) SQL
+ * identifier, such as `id` or `users.id`.
+ *
+ * Column names are interpolated directly into generated SQL, so any
+ * string that could come from untrusted input must pass this check
+ * before being used as a column name.
+ */
+inline bool isValidSqlIdentifier(const std::string &name)
+{
+    bool expectIdentifierStart = true;
+    bool anyIdentifier = false;
+    for (unsigned char c : name)
+    {
+        if (c == '.')
+        {
+            if (expectIdentifierStart)
+                return false;
+            expectIdentifierStart = true;
+        }
+        else if (std::isalpha(c) || c == '_')
+        {
+            expectIdentifierStart = false;
+            anyIdentifier = true;
+        }
+        else if (std::isdigit(c))
+        {
+            if (expectIdentifierStart)
+                return false;
+        }
+        else
+        {
+            return false;
+        }
+    }
+    return anyIdentifier && !expectIdentifierStart;
+}
+}  // namespace internal
 
 /**
  * @brief this class represents a comparison condition.

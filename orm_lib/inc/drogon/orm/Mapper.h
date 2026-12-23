@@ -17,6 +17,7 @@
 #include <drogon/orm/BaseBuilder.h>
 #include <drogon/orm/DbClient.h>
 #include <drogon/utils/Utilities.h>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -1980,6 +1981,14 @@ template <typename T>
 inline Mapper<T> &Mapper<T>::orderBy(const std::string &colName,
                                      const SortOrder &order)
 {
+    // The column name is interpolated directly into the generated SQL,
+    // so only plain (possibly qualified) identifiers are accepted. Use
+    // the column-index overload for names coming from untrusted input.
+    if (!internal::isValidSqlIdentifier(colName))
+    {
+        throw std::runtime_error("Invalid column name for orderBy: " +
+                                 colName);
+    }
     if (orderByString_.empty())
     {
         orderByString_ =

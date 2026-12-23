@@ -113,6 +113,12 @@ Criteria::Criteria(const Json::Value &json) noexcept(false)
     });
 
     const auto column = json[0].asString();
+    // The column name is interpolated directly into the generated SQL,
+    // so only plain (possibly qualified) identifiers are accepted.
+    if (!internal::isValidSqlIdentifier(column))
+    {
+        throw std::runtime_error("Json format error");
+    }
     if (json[2].isNull())
     {
         if (op == "=")
