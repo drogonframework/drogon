@@ -24,7 +24,8 @@ double parseBack<double>(const std::string &s)
 }
 
 template <typename T>
-void checkRoundTrip(const std::shared_ptr<drogon::test::CaseBase> &TEST_CTX, T val)
+void checkRoundTrip(const std::shared_ptr<drogon::test::CaseBase> &TEST_CTX,
+                    T val)
 {
     const std::string s = drogon::utils::floatToString(val);
     if (std::isnan(val))
