@@ -941,6 +941,18 @@ class DROGON_EXPORT HttpAppFramework : public trantor::NonCopyable
      */
     virtual HttpAppFramework &disableSession() = 0;
 
+    /// Exposes Session API for users for reading.
+    /**
+     * @param the session id of which the SessionPtr should be retrieved.
+     */
+    virtual SessionPtr getSessionById(std::string sessionId) = 0;
+
+    /// Exposes Session API for users for writing and reading.
+    /**
+     * @param the session id of which the SessionPtr should be retrieved.
+     */
+    virtual SessionPtr setSessionById(std::string sessionId) = 0;
+
     /// Set the root path of HTTP document, default path is ./
     /**
      * @note
