@@ -181,6 +181,110 @@ DROGON_TEST(RedisTest)
     {
         MANDATE(err.what());
     }
+
+    // 13. Test a list of arguments with spaces, '%', '\0' and empty strings
+    const auto toString = [](const RedisResult &r) { return r.asString(); };
+    const auto toInteger = [](const RedisResult &r) { return r.asInteger(); };
+    const std::string binaryValue("a b %s %d\r\n\0c", 13);
+    try
+    {
+        MANDATE(redisClient->execCommandArgvSync(
+                    toString, {"set", "argv key", binaryValue}) == "OK");
+        MANDATE(
+            redisClient->execCommandArgvSync(toString, {"get", "argv key"}) ==
+            binaryValue);
+        MANDATE(redisClient->execCommandArgvSync(toString, {"echo", ""}) == "");
+    }
+    catch (const RedisException &err)
+    {
+        FAULT(err.what());
+    }
+
+    // 14. Test a number of arguments known only at runtime
+    try
+    {
+        std::vector<std::string> keys;
+        for (int i = 0; i < 1000; ++i)
+        {
+            keys.push_back("argv_" + std::to_string(i));
+        }
+        std::vector<std::string_view> mset{"mset"};
+        std::vector<std::string_view> del{"del"};
+        for (const auto &key : keys)
+        {
+            mset.insert(mset.end(), {key, "value"});
+            del.push_back(key);
+        }
+        MANDATE(redisClient->execCommandArgvSync(toString, mset) == "OK");
+        MANDATE(redisClient->execCommandArgvSync(toInteger, del) == 1000);
+    }
+    catch (const RedisException &err)
+    {
+        FAULT(err.what());
+    }
+
+    // 15. Test an empty list of arguments
+    try
+    {
+        redisClient->execCommandArgvSync(toString, {});
+        MANDATE(false);
+    }
+    catch (const RedisException &err)
+    {
+        MANDATE(err.code() == RedisErrorCode::kInternalError);
+    }
+
+    // 16. Test a list of arguments in a transaction
+    redisClient->newTransactionAsync(
+        [TEST_CTX](const RedisTransactionPtr &transPtr) {
+            transPtr->execCommandArgvAsync(
+                [TEST_CTX](const RedisResult &r) {
+                    MANDATE(r.asString() == "QUEUED");
+                },
+                [TEST_CTX](const RedisException &err) { FAULT(err.what()); },
+                {"echo", "in transaction"});
+            transPtr->execute(
+                [TEST_CTX](const RedisResult &r) {
+                    MANDATE(r.asArray().at(0).asString() == "in transaction");
+                },
+                [TEST_CTX](const RedisException &err) { FAULT(err.what()); });
+        });
+
+    // 17. Test a list of arguments with a timeout, also before the client is
+    // connected
+    auto timeoutClient = drogon::nosql::RedisClient::newRedisClient(
+        trantor::InetAddress("127.0.0.1", 6379), 1);
+    timeoutClient->setTimeout(5.0);
+    for (int i = 0; i < 2; ++i)
+    {
+        try
+        {
+            MANDATE(timeoutClient->execCommandArgvSync(toString,
+                                                       {"echo", binaryValue}) ==
+                    binaryValue);
+        }
+        catch (const RedisException &err)
+        {
+            FAULT(err.what());
+        }
+    }
+
+#ifdef __cpp_impl_coroutine
+    auto argvCoroTest = [TEST_CTX, binaryValue]() -> drogon::Task<> {
+        // 18
+        try
+        {
+            auto r = co_await redisClient->execCommandArgvCoro(
+                {"echo", binaryValue});
+            MANDATE(r.asString() == binaryValue);
+        }
+        catch (const RedisException &err)
+        {
+            FAULT(err.what());
+        }
+    };
+    drogon::sync_wait(argvCoroTest());
+#endif
 }
 
 int main(int argc, char **argv)

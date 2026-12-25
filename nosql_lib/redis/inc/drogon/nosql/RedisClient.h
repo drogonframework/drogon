@@ -18,6 +18,8 @@
 #include <drogon/nosql/RedisException.h>
 #include <drogon/nosql/RedisSubscriber.h>
 #include <string>
+#include <string_view>
+#include <vector>
 #include <trantor/net/InetAddress.h>
 #include <trantor/utils/Logger.h>
 #include <memory>
@@ -131,6 +133,37 @@ class DROGON_EXPORT RedisClient
                                   ...) noexcept = 0;
 
     /**
+     * @brief Execute a redis command given as a list of arguments
+     *
+     * Use this method when the number of arguments is known only at runtime,
+     * or when they can contain any bytes. The arguments are sent as they are:
+     * there are no placeholders, and spaces, '%' and null characters have no
+     * special meaning.
+     *
+     * @param resultCallback The callback is called when a redis reply is
+     * received successfully.
+     * @param exceptionCallback The callback is called when an error occurs.
+     * @note When a redis reply with REDIS_REPLY_ERROR code is received, this
+     * callback is called. It is also called when args is empty.
+     * @param args The name of the command and its arguments. They are copied
+     * before the method returns.
+     * For example:
+     * @code
+       std::vector<std::string_view> args{"del"};
+       args.insert(args.end(), keys.begin(), keys.end());
+       redisClientPtr->execCommandArgvAsync([](const RedisResult &r){
+           std::cout << r.getStringForDisplaying() << std::endl;
+       },[](const std::exception &err){
+           std::cerr << err.what() << std::endl;
+       }, args);
+       @endcode
+     */
+    virtual void execCommandArgvAsync(
+        RedisResultCallback &&resultCallback,
+        RedisExceptionCallback &&exceptionCallback,
+        const std::vector<std::string_view> &args) noexcept = 0;
+
+    /**
      * @brief Execute a redis command synchronously
      *
      * @param processFunc Function to extract data from redis result.
@@ -196,6 +229,47 @@ class DROGON_EXPORT RedisClient
             },
             command,
             std::forward<Args>(args)...);
+
+        return prom.get_future().get();
+    }
+
+    /**
+     * @brief Execute a redis command given as a list of arguments
+     * synchronously
+     *
+     * @param processFunc Function to extract data from redis result.
+     * @param args The name of the command and its arguments, see
+     * execCommandArgvAsync().
+     * @return Returns the same value as process callback.
+     * For example:
+     * @code
+       auto res = redisClientPtr->execCommandArgvSync(
+           [](const RedisResult &r) { return r.asString(); },
+           {"set", key, value});
+       @endcode
+     */
+    template <typename F>
+    std::invoke_result_t<F, const RedisResult &> execCommandArgvSync(
+        F &&processFunc,
+        const std::vector<std::string_view> &args)
+    {
+        using Ret = std::invoke_result_t<F, const RedisResult &>;
+        std::promise<Ret> prom;
+        execCommandArgvAsync(
+            [&processFunc, &prom](const RedisResult &result) {
+                try
+                {
+                    prom.set_value(processFunc(result));
+                }
+                catch (...)
+                {
+                    prom.set_exception(std::current_exception());
+                }
+            },
+            [&prom](const RedisException &err) {
+                prom.set_exception(std::make_exception_ptr(err));
+            },
+            args);
 
         return prom.get_future().get();
     }
@@ -284,6 +358,33 @@ class DROGON_EXPORT RedisClient
                                  std::move(exceptionCallback),
                                  std::move(command),
                                  args...);
+            });
+    }
+
+    /**
+     * @brief Send a Redis command given as a list of arguments and await the
+     * RedisResult in a coroutine.
+     *
+     * @param args The name of the command and its arguments, see
+     * execCommandArgvAsync(). The command is sent when the awaiter is awaited:
+     * the data of the arguments must be valid until then.
+     * @return internal::RedisAwaiter that can be awaited in a coroutine.
+     * For example:
+     * @code
+        auto result = co_await redisClient->execCommandArgvCoro({"get", key});
+       @endcode
+     */
+    internal::RedisAwaiter execCommandArgvCoro(
+        std::vector<std::string_view> args)
+    {
+        return internal::RedisAwaiter(
+            [this,
+             args =
+                 std::move(args)](RedisResultCallback &&commandCallback,
+                                  RedisExceptionCallback &&exceptionCallback) {
+                execCommandArgvAsync(std::move(commandCallback),
+                                     std::move(exceptionCallback),
+                                     args);
             });
     }
 

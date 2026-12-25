@@ -41,6 +41,51 @@ void RedisTransactionImpl::execCommandAsync(
     std::string command,
     ...) noexcept
 {
+    LOG_TRACE << "redis command: " << command;
+    std::string formattedCmd;
+    va_list args;
+    va_start(args, command);
+    try
+    {
+        formattedCmd = RedisConnection::getFormattedCommand(command, args);
+    }
+    catch (const RedisException &err)
+    {
+        va_end(args);
+        handleFormatError(err, exceptionCallback);
+        return;
+    }
+    va_end(args);
+    execFormattedCommandAsync(std::move(formattedCmd),
+                              std::move(resultCallback),
+                              std::move(exceptionCallback));
+}
+
+void RedisTransactionImpl::execCommandArgvAsync(
+    RedisResultCallback &&resultCallback,
+    RedisExceptionCallback &&exceptionCallback,
+    const std::vector<std::string_view> &args) noexcept
+{
+    std::string formattedCmd;
+    try
+    {
+        formattedCmd = RedisConnection::getFormattedCommand(args);
+    }
+    catch (const RedisException &err)
+    {
+        handleFormatError(err, exceptionCallback);
+        return;
+    }
+    execFormattedCommandAsync(std::move(formattedCmd),
+                              std::move(resultCallback),
+                              std::move(exceptionCallback));
+}
+
+void RedisTransactionImpl::execFormattedCommandAsync(
+    std::string &&formattedCmd,
+    RedisResultCallback &&resultCallback,
+    RedisExceptionCallback &&exceptionCallback)
+{
     if (isExecutedOrCancelled_)
     {
         exceptionCallback(RedisException(RedisErrorCode::kTransactionCancelled,
@@ -49,20 +94,17 @@ void RedisTransactionImpl::execCommandAsync(
     }
     if (timeout_ <= 0.0)
     {
-        va_list args;
-        va_start(args, command);
-        connPtr_->sendvCommand(
-            command,
-            std::move(resultCallback),
-            [thisPtr = shared_from_this(),
-             exceptionCallback =
-                 std::move(exceptionCallback)](const RedisException &err) {
-                LOG_ERROR << err.what();
-                thisPtr->isExecutedOrCancelled_ = true;
-                exceptionCallback(err);
-            },
-            args);
-        va_end(args);
+        connPtr_->sendFormattedCommand(std::move(formattedCmd),
+                                       std::move(resultCallback),
+                                       [thisPtr = shared_from_this(),
+                                        exceptionCallback =
+                                            std::move(exceptionCallback)](
+                                           const RedisException &err) {
+                                           LOG_ERROR << err.what();
+                                           thisPtr->isExecutedOrCancelled_ =
+                                               true;
+                                           exceptionCallback(err);
+                                       });
     }
     else
     {
@@ -78,10 +120,8 @@ void RedisTransactionImpl::execCommandAsync(
                                                "Command execution timeout"));
                 }
             });
-        va_list args;
-        va_start(args, command);
-        connPtr_->sendvCommand(
-            command,
+        connPtr_->sendFormattedCommand(
+            std::move(formattedCmd),
             [resultCallback = std::move(resultCallback),
              timeoutFlagPtr](const RedisResult &result) {
                 if (timeoutFlagPtr->done())
@@ -100,11 +140,18 @@ void RedisTransactionImpl::execCommandAsync(
                 thisPtr->isExecutedOrCancelled_ = true;
                 if (*expCbPtr)
                     (*expCbPtr)(err);
-            },
-            args);
-        va_end(args);
+            });
         timeoutFlagPtr->runTimer();
     }
+}
+
+void RedisTransactionImpl::handleFormatError(
+    const RedisException &err,
+    const RedisExceptionCallback &exceptionCallback)
+{
+    LOG_ERROR << err.what();
+    isExecutedOrCancelled_ = true;
+    exceptionCallback(err);
 }
 
 void RedisTransactionImpl::doBegin()

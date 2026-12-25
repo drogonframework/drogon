@@ -47,6 +47,10 @@ class RedisClientLockFree final
                           RedisExceptionCallback &&exceptionCallback,
                           std::string command,
                           ...) noexcept override;
+    void execCommandArgvAsync(
+        RedisResultCallback &&resultCallback,
+        RedisExceptionCallback &&exceptionCallback,
+        const std::vector<std::string_view> &args) noexcept override;
     ~RedisClientLockFree() override;
     std::shared_ptr<RedisSubscriber> newSubscriber() noexcept override;
 
@@ -92,10 +96,13 @@ class RedisClientLockFree final
     std::shared_ptr<RedisTransaction> makeTransaction(
         const RedisConnectionPtr &connPtr);
     void handleNextTask(const RedisConnectionPtr &connPtr);
-    void execCommandAsyncWithTimeout(const std::string &command,
-                                     RedisResultCallback &&resultCallback,
-                                     RedisExceptionCallback &&exceptionCallback,
-                                     va_list ap);
+    void execFormattedCommandAsync(std::string &&formattedCmd,
+                                   RedisResultCallback &&resultCallback,
+                                   RedisExceptionCallback &&exceptionCallback);
+    void execCommandAsyncWithTimeout(
+        std::string &&formattedCmd,
+        RedisResultCallback &&resultCallback,
+        RedisExceptionCallback &&exceptionCallback);
 };
 }  // namespace nosql
 }  // namespace drogon

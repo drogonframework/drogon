@@ -147,16 +147,57 @@ void RedisClientLockFree::execCommandAsync(
     std::string command,
     ...) noexcept
 {
+    LOG_TRACE << "redis command: " << command;
+    std::string formattedCmd;
+    va_list args;
+    va_start(args, command);
+    try
+    {
+        formattedCmd = RedisConnection::getFormattedCommand(command, args);
+    }
+    catch (const RedisException &err)
+    {
+        va_end(args);
+        exceptionCallback(err);
+        return;
+    }
+    va_end(args);
+    execFormattedCommandAsync(std::move(formattedCmd),
+                              std::move(resultCallback),
+                              std::move(exceptionCallback));
+}
+
+void RedisClientLockFree::execCommandArgvAsync(
+    RedisResultCallback &&resultCallback,
+    RedisExceptionCallback &&exceptionCallback,
+    const std::vector<std::string_view> &args) noexcept
+{
+    std::string formattedCmd;
+    try
+    {
+        formattedCmd = RedisConnection::getFormattedCommand(args);
+    }
+    catch (const RedisException &err)
+    {
+        exceptionCallback(err);
+        return;
+    }
+    execFormattedCommandAsync(std::move(formattedCmd),
+                              std::move(resultCallback),
+                              std::move(exceptionCallback));
+}
+
+void RedisClientLockFree::execFormattedCommandAsync(
+    std::string &&formattedCmd,
+    RedisResultCallback &&resultCallback,
+    RedisExceptionCallback &&exceptionCallback)
+{
     loop_->assertInLoopThread();
     if (timeout_ > 0.0)
     {
-        va_list args;
-        va_start(args, command);
-        execCommandAsyncWithTimeout(command,
+        execCommandAsyncWithTimeout(std::move(formattedCmd),
                                     std::move(resultCallback),
-                                    std::move(exceptionCallback),
-                                    args);
-        va_end(args);
+                                    std::move(exceptionCallback));
         return;
     }
     RedisConnectionPtr connPtr;
@@ -176,22 +217,14 @@ void RedisClientLockFree::execCommandAsync(
     }
     if (connPtr)
     {
-        va_list args;
-        va_start(args, command);
-        connPtr->sendvCommand(command,
-                              std::move(resultCallback),
-                              std::move(exceptionCallback),
-                              args);
-        va_end(args);
+        connPtr->sendFormattedCommand(std::move(formattedCmd),
+                                      std::move(resultCallback),
+                                      std::move(exceptionCallback));
     }
     else
     {
         LOG_TRACE << "no connection available, push command to buffer";
         std::weak_ptr<RedisClientLockFree> thisWeakPtr = shared_from_this();
-        va_list args;
-        va_start(args, command);
-        auto formattedCmd = RedisConnection::getFormattedCommand(command, args);
-        va_end(args);
         tasks_.emplace_back(
             std::make_shared<std::function<void(const RedisConnectionPtr &)>>(
                 [thisWeakPtr,
@@ -341,10 +374,9 @@ void RedisClientLockFree::handleNextTask(const RedisConnectionPtr &connPtr)
 }
 
 void RedisClientLockFree::execCommandAsyncWithTimeout(
-    const std::string &command,
+    std::string &&formattedCmd,
     RedisResultCallback &&resultCallback,
-    RedisExceptionCallback &&exceptionCallback,
-    va_list ap)
+    RedisExceptionCallback &&exceptionCallback)
 {
     auto expCbPtr =
         std::make_shared<RedisExceptionCallback>(std::move(exceptionCallback));
@@ -411,15 +443,13 @@ void RedisClientLockFree::execCommandAsyncWithTimeout(
     }
     if (connPtr)
     {
-        connPtr->sendvCommand(command,
-                              std::move(newResultCallback),
-                              std::move(newExceptionCallback),
-                              ap);
+        connPtr->sendFormattedCommand(std::move(formattedCmd),
+                                      std::move(newResultCallback),
+                                      std::move(newExceptionCallback));
     }
     else
     {
         LOG_TRACE << "no connection available, push command to buffer";
-        auto formattedCmd = RedisConnection::getFormattedCommand(command, ap);
         auto bfCbPtr =
             std::make_shared<std::function<void(const RedisConnectionPtr &)>>(
                 [resultCallback = std::move(newResultCallback),

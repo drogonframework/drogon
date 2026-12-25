@@ -34,6 +34,10 @@ class RedisTransactionImpl final
                           RedisExceptionCallback &&exceptionCallback,
                           std::string command,
                           ...) noexcept override;
+    void execCommandArgvAsync(
+        RedisResultCallback &&resultCallback,
+        RedisExceptionCallback &&exceptionCallback,
+        const std::vector<std::string_view> &args) noexcept override;
 
     std::shared_ptr<RedisSubscriber> newSubscriber() noexcept override
     {
@@ -63,6 +67,12 @@ class RedisTransactionImpl final
     ~RedisTransactionImpl() override;
 
   private:
+    void execFormattedCommandAsync(std::string &&formattedCmd,
+                                   RedisResultCallback &&resultCallback,
+                                   RedisExceptionCallback &&exceptionCallback);
+    void handleFormatError(const RedisException &err,
+                           const RedisExceptionCallback &exceptionCallback);
+
     bool isExecutedOrCancelled_{false};
     RedisConnectionPtr connPtr_;
     double timeout_{-1.0};
