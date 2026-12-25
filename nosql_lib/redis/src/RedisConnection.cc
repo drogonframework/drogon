@@ -281,15 +281,12 @@ void RedisConnection::handleDisconnect()
     loop_->assertInLoopThread();
     while ((!resultCallbacks_.empty()) && (!exceptionCallbacks_.empty()))
     {
-        if (exceptionCallbacks_.front())
-        {
-            exceptionCallbacks_.front()(
-                RedisException(RedisErrorCode::kConnectionBroken,
-                               "Connection is broken"));
-        }
+        reportBroken(std::move(exceptionCallbacks_.front()),
+                     "Connection is broken");
         resultCallbacks_.pop();
         exceptionCallbacks_.pop();
     }
+    closed_ = true;
     status_ = ConnectStatus::kEnd;
     channel_->disableAll();
     channel_->remove();
@@ -299,6 +296,19 @@ void RedisConnection::handleDisconnect()
     redisContext_->ev.delRead = nullptr;
     redisContext_->ev.cleanup = nullptr;
     redisContext_->ev.data = nullptr;
+}
+
+void RedisConnection::reportBroken(RedisExceptionCallback &&callback,
+                                   const char *message)
+{
+    if (!callback)
+        return;
+    // The client removes the connection from its pool only after hiredis
+    // reports the disconnection. A command sent by the callback before that
+    // would use this connection again, so call it in the next loop cycle.
+    loop_->queueInLoop([callback = std::move(callback), message]() {
+        callback(RedisException(RedisErrorCode::kConnectionBroken, message));
+    });
 }
 
 void RedisConnection::addWrite(void *userData)
@@ -386,6 +396,12 @@ void RedisConnection::sendCommandInLoop(
     RedisResultCallback &&resultCallback,
     RedisExceptionCallback &&exceptionCallback)
 {
+    if (closed_)
+    {
+        // hiredis has already freed the context.
+        reportBroken(std::move(exceptionCallback), "Connection is broken");
+        return;
+    }
     resultCallbacks_.emplace(std::move(resultCallback));
     exceptionCallbacks_.emplace(std::move(exceptionCallback));
 
@@ -406,23 +422,20 @@ void RedisConnection::handleResult(redisReply *result)
     resultCallbacks_.pop();
     auto exceptionCallback = std::move(exceptionCallbacks_.front());
     exceptionCallbacks_.pop();
-    if (result && result->type != REDIS_REPLY_ERROR)
+    if (!result)
+    {
+        reportBroken(std::move(exceptionCallback), "Network failure");
+        return;
+    }
+    if (result->type != REDIS_REPLY_ERROR)
     {
         commandCallback(RedisResult(result));
     }
     else
     {
-        if (result)
-        {
-            exceptionCallback(
-                RedisException(RedisErrorCode::kRedisError,
-                               std::string{result->str, result->len}));
-        }
-        else
-        {
-            exceptionCallback(RedisException(RedisErrorCode::kConnectionBroken,
-                                             "Network failure"));
-        }
+        exceptionCallback(
+            RedisException(RedisErrorCode::kRedisError,
+                           std::string{result->str, result->len}));
     }
     if (resultCallbacks_.empty())
     {
@@ -440,8 +453,10 @@ void RedisConnection::handleResult(redisReply *result)
 void RedisConnection::disconnect()
 {
     auto thisPtr = shared_from_this();
-    loop_->queueInLoop(
-        [thisPtr]() { redisAsyncDisconnect(thisPtr->redisContext_); });
+    loop_->queueInLoop([thisPtr]() {
+        if (!thisPtr->closed_)
+            redisAsyncDisconnect(thisPtr->redisContext_);
+    });
 }
 
 void RedisConnection::sendSubscribe(

@@ -24,6 +24,7 @@
 #include <trantor/net/Resolver.h>
 #include <hiredis/async.h>
 #include <hiredis/hiredis.h>
+#include <atomic>
 #include <memory>
 #include <queue>
 
@@ -187,6 +188,12 @@ class RedisConnection : public trantor::NonCopyable,
         return loop_;
     }
 
+    // The connection is lost and can not be used again.
+    bool isClosed() const
+    {
+        return closed_;
+    }
+
   private:
     redisAsyncContext *redisContext_{nullptr};
     const trantor::InetAddress serverAddr_;
@@ -204,6 +211,7 @@ class RedisConnection : public trantor::NonCopyable,
     std::queue<RedisResultCallback> resultCallbacks_;
     std::queue<RedisExceptionCallback> exceptionCallbacks_;
     ConnectStatus status_{ConnectStatus::kNone};
+    std::atomic<bool> closed_{false};
     bool unhandledErrorLogged_{false};
 
     // used to keep the lifetime of context object
@@ -221,6 +229,7 @@ class RedisConnection : public trantor::NonCopyable,
     void handleRedisWrite();
     void handleRedisError();
     void handleResult(redisReply *result);
+    void reportBroken(RedisExceptionCallback &&callback, const char *message);
     void sendCommandInLoop(const std::string &command,
                            RedisResultCallback &&resultCallback,
                            RedisExceptionCallback &&exceptionCallback);

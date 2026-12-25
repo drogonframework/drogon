@@ -358,6 +358,8 @@ std::shared_ptr<RedisTransaction> RedisClientImpl::makeTransaction(
                 {
                     std::lock_guard<std::mutex> lock(
                         thisPtr->connectionsMutex_);
+                    if (connPtr->isClosed())
+                        return;
                     thisPtr->readyConnections_.push_back(connPtr);
                 }
                 thisPtr->handleNextTask(connPtr);
