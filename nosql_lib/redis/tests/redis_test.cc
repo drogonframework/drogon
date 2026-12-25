@@ -2,7 +2,12 @@
 #include <drogon/nosql/RedisClient.h>
 #include <drogon/drogon_test.h>
 #include <drogon/drogon.h>
+#include <trantor/net/EventLoopThread.h>
+#include <trantor/net/TcpServer.h>
+#include <functional>
+#include <future>
 #include <iostream>
+#include <memory>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -181,6 +186,116 @@ DROGON_TEST(RedisTest)
     {
         MANDATE(err.what());
     }
+}
+
+namespace
+{
+// Closes the connection of the first command, then answers nil to each command.
+class BreakingServer
+{
+  public:
+    BreakingServer()
+    {
+        thread_.run();
+        server_ = std::make_unique<trantor::TcpServer>(
+            thread_.getLoop(),
+            trantor::InetAddress("127.0.0.1", 0),
+            "BreakingServer");
+        server_->setRecvMessageCallback(
+            [this](const trantor::TcpConnectionPtr &conn,
+                   trantor::MsgBuffer *buffer) {
+                buffer->retrieveAll();
+                if (!broken_)
+                {
+                    broken_ = true;
+                    conn->forceClose();
+                    return;
+                }
+                conn->send("$-1\r\n");
+            });
+        server_->start();
+    }
+
+    ~BreakingServer()
+    {
+        server_->stop();
+    }
+
+    RedisClientPtr newClient() const
+    {
+        return RedisClient::newRedisClient(server_->address(), 1);
+    }
+
+  private:
+    trantor::EventLoopThread thread_;
+    std::unique_ptr<trantor::TcpServer> server_;
+    bool broken_{false};
+};
+
+// Sends the command again from the exception callback, at most 20 times.
+// Gives the number of errors before the reply.
+struct Retry : public std::enable_shared_from_this<Retry>
+{
+    explicit Retry(RedisClientPtr redis) : client(std::move(redis))
+    {
+    }
+
+    void send()
+    {
+        client->execCommandAsync(
+            [self = shared_from_this()](const RedisResult &) {
+                self->done.set_value(self->errors);
+            },
+            [self = shared_from_this()](const RedisException &) {
+                if (++self->errors == 20)
+                    self->done.set_value(self->errors);
+                else
+                    self->send();
+            },
+            "get key");
+    }
+
+    RedisClientPtr client;
+    int errors{0};
+    std::promise<int> done;
+};
+}  // namespace
+
+DROGON_TEST(RedisRetryAfterDisconnect)
+{
+    BreakingServer server;
+    auto retry = std::make_shared<Retry>(server.newClient());
+    auto errors = retry->done.get_future();
+    retry->send();
+    // The client connects again after 2 seconds.
+    REQUIRE(errors.wait_for(10s) == std::future_status::ready);
+    CHECK(errors.get() == 1);
+}
+
+DROGON_TEST(RedisReleaseTransactionAfterDisconnect)
+{
+    BreakingServer server;
+    auto client = server.newClient();
+    std::promise<void> broken;
+    std::shared_ptr<RedisTransaction> transaction;
+    client->newTransactionAsync([&](const RedisTransactionPtr &trans) {
+        transaction = trans;
+        trans->execCommandAsync([](const RedisResult &) {},
+                                [&broken](const RedisException &) {
+                                    broken.set_value();
+                                },
+                                "get key");
+    });
+    REQUIRE(broken.get_future().wait_for(10s) == std::future_status::ready);
+    // The transaction must not give the lost connection back to the client.
+    std::this_thread::sleep_for(100ms);
+    transaction.reset();
+
+    auto retry = std::make_shared<Retry>(client);
+    auto errors = retry->done.get_future();
+    retry->send();
+    REQUIRE(errors.wait_for(10s) == std::future_status::ready);
+    CHECK(errors.get() == 0);
 }
 
 int main(int argc, char **argv)
