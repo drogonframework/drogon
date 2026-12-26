@@ -23,8 +23,12 @@
 #include <drogon/orm/Result.h>
 #include <drogon/orm/Row.h>
 #include <trantor/utils/Logger.h>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #ifdef __linux__
@@ -219,12 +223,40 @@ inline std::string_view Field::as<std::string_view>() const
     return {first, length};
 }
 
+namespace internal
+{
+template <typename T>
+inline T parseFloatingPoint(const char *str)
+{
+    errno = 0;
+    char *end = nullptr;
+    T val;
+    if constexpr (std::is_same_v<T, float>)
+    {
+        val = std::strtof(str, &end);
+    }
+    else
+    {
+        val = std::strtod(str, &end);
+    }
+    if (end == str)
+    {
+        throw std::invalid_argument("invalid floating-point value");
+    }
+    if (errno == ERANGE && std::isinf(val))
+    {
+        throw std::out_of_range("floating-point value out of range");
+    }
+    return val;
+}
+}  // namespace internal
+
 template <>
 inline float Field::as<float>() const
 {
     if (isNull())
         return 0.0;
-    return std::stof(result_.getValue(row_, column_));
+    return internal::parseFloatingPoint<float>(result_.getValue(row_, column_));
 }
 
 template <>
@@ -232,7 +264,8 @@ inline double Field::as<double>() const
 {
     if (isNull())
         return 0.0;
-    return std::stod(result_.getValue(row_, column_));
+    return internal::parseFloatingPoint<double>(
+        result_.getValue(row_, column_));
 }
 
 template <>

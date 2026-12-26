@@ -1,5 +1,6 @@
 #include <drogon/plugins/PromExporter.h>
 #include <drogon/HttpAppFramework.h>
+#include <drogon/utils/Utilities.h>
 #include <drogon/utils/monitoring/Counter.h>
 #include <drogon/utils/monitoring/Gauge.h>
 #include <drogon/utils/monitoring/Histogram.h>
@@ -152,7 +153,7 @@ static std::string exportCollector(
                 res.pop_back();
                 res.append("}");
             }
-            res.append(" ").append(std::to_string(sample.value));
+            res.append(" ").append(utils::floatToString(sample.value));
             if (sample.timestamp.microSecondsSinceEpoch() > 0)
             {
                 res.append(" ")

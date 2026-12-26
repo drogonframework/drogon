@@ -1,3 +1,4 @@
+#include <drogon/utils/Utilities.h>
 #include <drogon/utils/monitoring/Histogram.h>
 using namespace drogon;
 using namespace drogon::monitoring;
@@ -48,7 +49,8 @@ std::vector<Sample> Histogram::collect() const
         }
         sample.name = name_ + "_bucket";
         sample.exLabels.emplace_back("le",
-                                     std::to_string(bucketBoundaries_[i]));
+                                     utils::floatToString(
+                                         bucketBoundaries_[i]));
         sample.value = count;
         samples.emplace_back(std::move(sample));
     }

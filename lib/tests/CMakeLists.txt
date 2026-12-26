@@ -9,6 +9,7 @@ set(UNITTEST_SOURCES
     unittests/Base64Test.cc
     unittests/DrogonTestExpansionTest.cc
     unittests/UrlCodecTest.cc
+    unittests/FloatToStringTest.cc
     unittests/GzipTest.cc
     unittests/HttpViewDataTest.cc
     unittests/CookieTest.cc
