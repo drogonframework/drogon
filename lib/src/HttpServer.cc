@@ -1117,7 +1117,6 @@ void HttpServer::sendResponse(const TcpConnectionPtr &conn,
                 // When the transfer-encoding is chunked, wrap data callback
                 // chunking callback
                 auto bChunked =
-                    !respImplPtr->ifCloseConnection() &&
                     (headers.find("transfer-encoding") != headers.end()) &&
                     (headers.at("transfer-encoding") == "chunked");
                 if (bChunked)
@@ -1203,7 +1202,6 @@ void HttpServer::sendResponses(
                     // When the transfer-encoding is chunked, encapsulate data
                     // callback in chunking callback
                     auto bChunked =
-                        !respImplPtr->ifCloseConnection() &&
                         (headers.find("transfer-encoding") != headers.end()) &&
                         (headers.at("transfer-encoding") == "chunked");
                     if (bChunked)

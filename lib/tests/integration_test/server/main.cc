@@ -278,6 +278,24 @@ int main()
             callback(resp);
         });
 
+    app().registerHandler(
+        "/api/v1/stream_response",
+        [](const HttpRequestPtr &req,
+           std::function<void(const HttpResponsePtr &)> &&callback) {
+            auto resp = HttpResponse::newStreamResponse(
+                [sent = false](char *buffer, std::size_t) mutable {
+                    if (buffer == nullptr || sent)
+                    {
+                        return std::size_t{0};
+                    }
+                    sent = true;
+                    const std::string data{"streamed"};
+                    data.copy(buffer, data.size());
+                    return data.size();
+                });
+            callback(resp);
+        });
+
     app().setDocumentRoot("./");
     app().enableSession(60);
 
