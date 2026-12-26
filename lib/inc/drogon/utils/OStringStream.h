@@ -100,48 +100,6 @@ class OStringStream
         return *this;
     }
 
-    OStringStream &operator<<(const double &d)
-    {
-        std::stringstream ss;
-        ss << d;
-        buffer_.append(ss.str());
-        return *this;
-    }
-
-    OStringStream &operator<<(const float &f)
-    {
-        std::stringstream ss;
-        ss << f;
-        buffer_.append(ss.str());
-        return *this;
-    }
-
-    OStringStream &operator<<(double &&d)
-    {
-        std::stringstream ss;
-        ss << d;
-        buffer_.append(ss.str());
-        return *this;
-    }
-
-    OStringStream &operator<<(float &&f)
-    {
-        std::stringstream ss;
-        ss << f;
-        buffer_.append(ss.str());
-        return *this;
-    }
-
-    OStringStream &operator<<(double &d)
-    {
-        return *this << static_cast<const double &>(d);
-    }
-
-    OStringStream &operator<<(float &f)
-    {
-        return *this << static_cast<const float &>(f);
-    }
-
     std::string &str()
     {
         return buffer_;

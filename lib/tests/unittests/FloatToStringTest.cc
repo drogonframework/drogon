@@ -81,3 +81,20 @@ DROGON_TEST(FloatToStringTest)
     oss << 1.5 << " " << 100000.0f << " " << 42;
     CHECK(oss.str() == "1.5 100000 42");
 }
+
+DROGON_TEST(OStringStreamFloatingPointTest)
+{
+    auto format = [](auto value) {
+        drogon::OStringStream ss;
+        ss << value;
+        return ss.str();
+    };
+    CHECK(format(1e-10) == "0.0000000001");
+    CHECK(format(100000000.0) == "100000000");
+    CHECK(format(0.1234567890123) == "0.1234567890123");
+
+    const double d = std::numeric_limits<double>::denorm_min();
+    CHECK(format(d) == drogon::utils::floatToString(d));
+    const float f = std::numeric_limits<float>::denorm_min();
+    CHECK(format(f) == drogon::utils::floatToString(f));
+}
