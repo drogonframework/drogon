@@ -34,6 +34,39 @@ static constexpr size_t CRLF_LEN = 2;            // strlen("crlf")
 static constexpr size_t METHOD_MAX_LEN = 7;      // strlen("OPTIONS")
 static constexpr size_t TRUNK_LEN_MAX_LEN = 16;  // 0xFFFFFFFF,FFFFFFFF
 
+static constexpr size_t TRAILERS_MAX_LEN = 64 * 1024;
+
+// RFC 9112 Section 7: transfer coding names are case-insensitive.
+static bool isChunkedCoding(std::string_view coding)
+{
+    constexpr std::string_view kChunked{"chunked"};
+    return std::equal(coding.begin(),
+                      coding.end(),
+                      kChunked.begin(),
+                      kChunked.end(),
+                      [](char a, char b) {
+                          return tolower(static_cast<unsigned char>(a)) == b;
+                      });
+}
+
+// RFC 9110 Section 5: a field line is a token, a colon and a value that
+// contains no CR, LF or NUL.
+static bool isValidTrailerLine(std::string_view line)
+{
+    constexpr std::string_view kTokenPunct{"!#$%&'*+-.^_`|~"};
+    const auto colon = line.find(':');
+    if (colon == 0 || colon == std::string_view::npos)
+        return false;
+    const auto name = line.substr(0, colon);
+    if (!std::all_of(name.begin(), name.end(), [&](char c) {
+            return isalnum(static_cast<unsigned char>(c)) ||
+                   kTokenPunct.find(c) != std::string_view::npos;
+        }))
+        return false;
+    constexpr std::string_view kForbidden{"\r\n\0", 3};
+    return line.find_first_of(kForbidden, colon + 1) == std::string_view::npos;
+}
+
 HttpRequestParser::HttpRequestParser(const trantor::TcpConnectionPtr &connPtr)
     : status_(HttpRequestParseStatus::kExpectMethod),
       loop_(connPtr->getLoop()),
@@ -124,6 +157,7 @@ void HttpRequestParser::reset()
     assert(loop_->isInLoopThread());
     pendingStream_.reset();
     remainContentLength_ = 0;
+    trailersLength_ = 0;
     status_ = HttpRequestParseStatus::kExpectMethod;
     if (requestsPool_.empty())
     {
@@ -265,7 +299,7 @@ int HttpRequestParser::parseRequest(MsgBuffer *buf)
                         // request is over.
                         status_ = HttpRequestParseStatus::kGotAll;
                     }
-                    else if (encode == "chunked")
+                    else if (isChunkedCoding(encode))
                     {
                         status_ = HttpRequestParseStatus::kExpectChunkLen;
                     }
@@ -445,15 +479,31 @@ int HttpRequestParser::parseRequest(MsgBuffer *buf)
             }
             case HttpRequestParseStatus::kExpectLastEmptyChunk:
             {
-                // last empty chunk
-                if (buf->readableBytes() < CRLF_LEN)
+                // The last chunk is followed by optional trailer fields and
+                // an empty line.
+                const char *crlf = buf->findCRLF();
+                if (!crlf)
                 {
+                    if (trailersLength_ + buf->readableBytes() >=
+                        TRAILERS_MAX_LEN)
+                    {
+                        return -k400BadRequest;
+                    }
                     return 0;
                 }
-                if (*(buf->peek()) != '\r' || *(buf->peek() + 1) != '\n')
+                const std::string_view line(buf->peek(), crlf - buf->peek());
+                if (!line.empty())
                 {
-                    // error!
-                    return -k400BadRequest;
+                    trailersLength_ += line.size() + CRLF_LEN;
+                    if (trailersLength_ > TRAILERS_MAX_LEN ||
+                        !isValidTrailerLine(line))
+                    {
+                        return -k400BadRequest;
+                    }
+                    // RFC 9112 Section 7.1.2 allows discarding trailer fields.
+                    // They must not be merged into the headers.
+                    buf->retrieveUntil(crlf + CRLF_LEN);
+                    continue;
                 }
                 buf->retrieve(CRLF_LEN);
 
