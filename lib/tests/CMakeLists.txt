@@ -177,9 +177,10 @@ add_custom_command(
 
 add_executable(real_ip_resolver RealIpResolverTest.cc)
 add_executable(quit_with_pending_request QuitWithPendingRequestTest.cc)
+add_executable(quit_with_session QuitWithSessionTest.cc)
 
 set(tests unittest cookie_same_site real_ip_resolver
-          quit_with_pending_request)
+          quit_with_pending_request quit_with_session)
 if (BUILD_CTL)
   list(APPEND tests integration_test_server integration_test_client)
 endif(BUILD_CTL)
@@ -193,6 +194,9 @@ ParseAndAddDrogonTests(real_ip_resolver)
 
 add_test(NAME quit_with_pending_request COMMAND quit_with_pending_request)
 set_tests_properties(quit_with_pending_request PROPERTIES TIMEOUT 10)
+
+add_test(NAME quit_with_session COMMAND quit_with_session)
+set_tests_properties(quit_with_session PROPERTIES TIMEOUT 10)
 
 add_test(
   NAME drogon_test_runner_cli
