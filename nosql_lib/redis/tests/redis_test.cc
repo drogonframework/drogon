@@ -8,6 +8,7 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -190,11 +191,12 @@ DROGON_TEST(RedisTest)
 
 namespace
 {
-// Closes the connection of the first command, then answers nil to each command.
+// Sends firstReply to the first command and closes its connection, then answers
+// nil to each command.
 class BreakingServer
 {
   public:
-    BreakingServer()
+    explicit BreakingServer(const std::string &firstReply = "")
     {
         thread_.run();
         server_ = std::make_unique<trantor::TcpServer>(
@@ -202,16 +204,30 @@ class BreakingServer
             trantor::InetAddress("127.0.0.1", 0),
             "BreakingServer");
         server_->setRecvMessageCallback(
-            [this](const trantor::TcpConnectionPtr &conn,
-                   trantor::MsgBuffer *buffer) {
+            [this, firstReply](const trantor::TcpConnectionPtr &conn,
+                               trantor::MsgBuffer *buffer) {
                 buffer->retrieveAll();
                 if (!broken_)
                 {
                     broken_ = true;
-                    conn->forceClose();
+                    if (firstReply.empty())
+                    {
+                        conn->forceClose();
+                        return;
+                    }
+                    conn->send(firstReply);
+                    conn->shutdown();
                     return;
                 }
                 conn->send("$-1\r\n");
+            });
+        server_->setConnectionCallback(
+            [this](const trantor::TcpConnectionPtr &conn) {
+                if (conn->disconnected() && !lost_)
+                {
+                    lost_ = true;
+                    lostPromise_.set_value();
+                }
             });
         server_->start();
     }
@@ -219,6 +235,13 @@ class BreakingServer
     ~BreakingServer()
     {
         server_->stop();
+    }
+
+    // Waits until the client closes its side of the first connection.
+    bool waitForDisconnection()
+    {
+        return lostPromise_.get_future().wait_for(10s) ==
+               std::future_status::ready;
     }
 
     RedisClientPtr newClient() const
@@ -230,6 +253,8 @@ class BreakingServer
     trantor::EventLoopThread thread_;
     std::unique_ptr<trantor::TcpServer> server_;
     bool broken_{false};
+    bool lost_{false};
+    std::promise<void> lostPromise_;
 };
 
 // Sends the command again from the exception callback, at most 20 times.
@@ -290,6 +315,39 @@ DROGON_TEST(RedisReleaseTransactionAfterDisconnect)
     // The transaction must not give the lost connection back to the client.
     std::this_thread::sleep_for(100ms);
     transaction.reset();
+
+    auto retry = std::make_shared<Retry>(client);
+    auto errors = retry->done.get_future();
+    retry->send();
+    REQUIRE(errors.wait_for(10s) == std::future_status::ready);
+    CHECK(errors.get() == 0);
+}
+
+DROGON_TEST(RedisReleaseIdleTransactionAfterDisconnect)
+{
+    BreakingServer server("+OK\r\n");
+    auto client = server.newClient();
+    std::promise<RedisTransactionPtr> begun;
+    client->newTransactionAsync(
+        [&begun](const RedisTransactionPtr &trans) { begun.set_value(trans); });
+    auto transaction = begun.get_future().get();
+    REQUIRE(server.waitForDisconnection());
+
+    // The reply comes from the new connection. At that time only the
+    // transaction owns the lost one. Keep the event loop busy, so that DISCARD
+    // stays in its queue until the transaction is destroyed.
+    std::promise<void> busy;
+    std::promise<void> released;
+    client->execCommandAsync(
+        [&](const RedisResult &) {
+            busy.set_value();
+            released.get_future().wait();
+        },
+        [](const RedisException &) {},
+        "get key");
+    REQUIRE(busy.get_future().wait_for(10s) == std::future_status::ready);
+    transaction.reset();
+    released.set_value();
 
     auto retry = std::make_shared<Retry>(client);
     auto errors = retry->done.get_future();

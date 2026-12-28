@@ -112,13 +112,13 @@ class RedisConnection : public trantor::NonCopyable,
         else
         {
             loop_->queueInLoop(
-                [this,
+                [self = shared_from_this(),
                  callback = std::move(resultCallback),
                  exceptionCallback = std::move(exceptionCallback),
                  command = std::move(command)]() mutable {
-                    sendCommandInLoop(command,
-                                      std::move(callback),
-                                      std::move(exceptionCallback));
+                    self->sendCommandInLoop(command,
+                                            std::move(callback),
+                                            std::move(exceptionCallback));
                 });
         }
     }
@@ -141,13 +141,13 @@ class RedisConnection : public trantor::NonCopyable,
             else
             {
                 loop_->queueInLoop(
-                    [this,
+                    [self = shared_from_this(),
                      callback = std::move(resultCallback),
                      exceptionCallback = std::move(exceptionCallback),
                      fullCommand = std::move(fullCommand)]() mutable {
-                        sendCommandInLoop(fullCommand,
-                                          std::move(callback),
-                                          std::move(exceptionCallback));
+                        self->sendCommandInLoop(fullCommand,
+                                                std::move(callback),
+                                                std::move(exceptionCallback));
                     });
             }
         }
