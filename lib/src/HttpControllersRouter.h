@@ -69,6 +69,7 @@ class HttpControllersRouter : public trantor::NonCopyable
     std::vector<HttpHandlerInfo> getHandlersInfo() const;
 
   private:
+    void sortPathPatterns();
     void addRegexCtrlBinder(
         const std::shared_ptr<HttpControllerBinder> &binderPtr,
         const std::string &pathPattern,

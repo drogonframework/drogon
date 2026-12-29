@@ -19,9 +19,61 @@
 #include "MiddlewaresFunction.h"
 #include <drogon/HttpSimpleController.h>
 #include <drogon/WebSocketController.h>
+#include <drogon/utils/Utilities.h>
 #include <algorithm>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace drogon;
+
+// Describes how specific each segment of a path pattern is: '0' for a literal
+// segment, '1' for a placeholder with literal text around it and '2' for a
+// segment that is just a placeholder.
+static std::string getPatternRank(const std::string &pathPattern)
+{
+    std::string rank;
+    const auto path = pathPattern.substr(0, pathPattern.find('?'));
+    for (const auto &segment : utils::splitString(path, "/"))
+    {
+        const auto begin = segment.find('{');
+        if (begin == std::string::npos)
+            rank += '0';
+        else if (begin == 0 && segment.find('}') == segment.length() - 1)
+            rank += '2';
+        else
+            rank += '1';
+    }
+    return rank;
+}
+
+void HttpControllersRouter::sortPathPatterns()
+{
+    // The first match in ctrlVector_ is used, so if two patterns match the same
+    // path, the one whose leftmost different segment is more specific must come
+    // first. Routes registered with a regular expression can't be compared and
+    // keep their places.
+    std::vector<size_t> places;
+    std::vector<std::pair<std::string, HttpControllerRouterItem>> items;
+    for (size_t i = 0; i < ctrlVector_.size(); ++i)
+    {
+        auto &item = ctrlVector_[i];
+        if (item.pathPattern_ == item.pathParameterPattern_)
+            continue;
+        places.push_back(i);
+        auto rank = getPatternRank(item.pathPattern_);
+        items.emplace_back(std::move(rank), std::move(item));
+    }
+    std::stable_sort(items.begin(),
+                     items.end(),
+                     [](const auto &a, const auto &b) {
+                         return a.first < b.first;
+                     });
+    for (size_t i = 0; i < places.size(); ++i)
+    {
+        ctrlVector_[places[i]] = std::move(items[i].second);
+    }
+}
 
 void HttpControllersRouter::init(
     const std::vector<trantor::EventLoop *> & /*ioLoops*/)
@@ -68,6 +120,7 @@ void HttpControllersRouter::init(
         initMiddlewaresAndCorsMethods(router);
     }
 
+    sortPathPatterns();
     for (auto &router : ctrlVector_)
     {
         router.regex_ = std::regex(router.pathParameterPattern_,
