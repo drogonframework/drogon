@@ -1123,6 +1123,26 @@ void doTest(const HttpClientPtr &client, std::shared_ptr<test::Case> TEST_CTX)
         });
 #endif
 
+    // Test that the most specific path pattern is matched
+    for (const auto &[path, pattern] :
+         std::vector<std::pair<std::string, std::string>>{
+             {"/api/v1/overlap/a/b", "/api/v1/overlap/{a}/{b}"},
+             {"/api/v1/overlap/a/last", "/api/v1/overlap/{a}/last"},
+             {"/api/v1/overlap/prefix-a/last",
+              "/api/v1/overlap/prefix-{a}/{b}"},
+             {"/api/v1/overlap/first/b", "/api/v1/overlap/first/{b}"},
+             {"/api/v1/overlap/first/last", "/api/v1/overlap/first/{b}"}})
+    {
+        req = HttpRequest::newHttpRequest();
+        req->setPath(path);
+        client->sendRequest(req,
+                            [TEST_CTX, req, pattern = pattern](
+                                ReqResult r, const HttpResponsePtr &resp) {
+                                REQUIRE(r == ReqResult::Ok);
+                                CHECK(resp->body() == pattern);
+                            });
+    }
+
     // Test middleware
     req = HttpRequest::newHttpRequest();
     req->setPath("/test-middleware");

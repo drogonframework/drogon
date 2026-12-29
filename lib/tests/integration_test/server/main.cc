@@ -246,6 +246,36 @@ int main()
             throw std::runtime_error("this should fail");
         });
 
+    // Overlapping path patterns, the least specific ones are registered first.
+    const auto replyPattern =
+        [](const HttpRequestPtr &req,
+           const std::function<void(const HttpResponsePtr &)> &callback) {
+            auto resp = HttpResponse::newHttpResponse();
+            resp->setBody(std::string(req->getMatchedPathPattern()));
+            callback(resp);
+        };
+    for (const std::string pattern :
+         {"/api/v1/overlap/{a}/{b}", "/api/v1/overlap/prefix-{a}/{b}"})
+    {
+        app().registerHandler(
+            pattern,
+            [replyPattern](
+                const HttpRequestPtr &req,
+                std::function<void(const HttpResponsePtr &)> &&callback,
+                const std::string &,
+                const std::string &) { replyPattern(req, callback); });
+    }
+    for (const std::string pattern :
+         {"/api/v1/overlap/{a}/last", "/api/v1/overlap/first/{b}"})
+    {
+        app().registerHandler(
+            pattern,
+            [replyPattern](
+                const HttpRequestPtr &req,
+                std::function<void(const HttpResponsePtr &)> &&callback,
+                const std::string &) { replyPattern(req, callback); });
+    }
+
     // Echoes how the server decoded the request target.
     app().registerHandlerViaRegex(
         "/api/v1/path_echo/(.*)",

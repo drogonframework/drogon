@@ -514,6 +514,9 @@ class DROGON_EXPORT HttpAppFramework : public trantor::NonCopyable
     /**
      * @param pathPattern When the path of a http request matches the
      * pathPattern, the handler indicated by the function parameter is called.
+     * If the path matches several patterns, the most specific one is used, for
+     * example '/users/list/{1}' instead of '/users/{1}/{2}', no matter which
+     * one is registered first.
      * @param function indicates any type of callable object with a valid
      * processing interface.
      * @param constraints is the same as the third parameter in the above
