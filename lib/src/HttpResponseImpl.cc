@@ -1219,6 +1219,13 @@ bool HttpResponseImpl::shouldBeCompressed() const
         return false;
     }
 
+    // Content-Range counts the bytes of the uncompressed file.
+    if (statusCode() == k206PartialContent &&
+        getHeaderBy("content-range").compare(0, 6, "bytes ") == 0)
+    {
+        return false;
+    }
+
     if (streamCallback_ || asyncStreamCallback_ || !sendfileName_.empty() ||
         contentType() >= CT_APPLICATION_OCTET_STREAM ||
         getBody().length() < 1024 ||
