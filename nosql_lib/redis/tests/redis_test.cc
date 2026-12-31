@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace std::chrono_literals;
 using namespace drogon::nosql;
@@ -354,6 +355,22 @@ DROGON_TEST(RedisReleaseIdleTransactionAfterDisconnect)
     retry->send();
     REQUIRE(errors.wait_for(10s) == std::future_status::ready);
     CHECK(errors.get() == 0);
+}
+
+DROGON_TEST(RedisCloseWhileConnecting)
+{
+    BreakingServer server;
+    // The delays close the clients at different steps of the connection.
+    std::vector<RedisClientPtr> clients;
+    for (int i = 0; i < 100; ++i)
+    {
+        clients.push_back(server.newClient());
+        std::this_thread::sleep_for(std::chrono::microseconds(i * 4));
+        clients.back()->closeAll();
+    }
+    std::this_thread::sleep_for(100ms);
+    clients.clear();
+    SUCCESS();
 }
 
 int main(int argc, char **argv)

@@ -76,6 +76,8 @@ void RedisConnection::startConnectionInLoop()
 void RedisConnection::connectWithResolvedIp(const std::string &ip)
 {
     loop_->assertInLoopThread();
+    if (closed_)
+        return;
 
     redisContext_ = ::redisAsyncConnect(ip.c_str(), serverAddr_.toPort());
     status_ = ConnectStatus::kConnecting;
@@ -454,8 +456,25 @@ void RedisConnection::disconnect()
 {
     auto thisPtr = shared_from_this();
     loop_->queueInLoop([thisPtr]() {
-        if (!thisPtr->closed_)
-            redisAsyncDisconnect(thisPtr->redisContext_);
+        if (thisPtr->closed_)
+            return;
+        if (!thisPtr->channel_)
+        {
+            // The connection has not started. If there is a context, the
+            // destructor frees it.
+            thisPtr->closed_ = true;
+            return;
+        }
+        auto context = thisPtr->redisContext_;
+        if (!(context->c.flags & REDIS_CONNECTED))
+        {
+            // hiredis frees the context of an unfinished connection without
+            // calling the disconnect callback.
+            thisPtr->handleDisconnect();
+            redisAsyncFree(context);
+            return;
+        }
+        redisAsyncDisconnect(context);
     });
 }
 
