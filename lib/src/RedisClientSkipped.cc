@@ -29,5 +29,26 @@ std::shared_ptr<RedisClient> RedisClient::newRedisClient(
                  "hiredis library first.";
     abort();
 }
+
+void RedisClient::execCommandAsync(
+    RedisResultCallback && /*resultCallback*/,
+    RedisExceptionCallback && /*exceptionCallback*/,
+    std::string /*command*/,
+    ...) noexcept
+{
+    LOG_FATAL << "Redis is not supported by drogon, please install the "
+                 "hiredis library first.";
+    abort();
+}
+
+void RedisClient::execCommandArgvAsync(
+    RedisResultCallback && /*resultCallback*/,
+    RedisExceptionCallback && /*exceptionCallback*/,
+    const std::vector<std::string_view> & /*args*/) noexcept
+{
+    LOG_FATAL << "Redis is not supported by drogon, please install the "
+                 "hiredis library first.";
+    abort();
+}
 }  // namespace nosql
 }  // namespace drogon

@@ -35,11 +35,10 @@ void RedisTransactionImpl::execute(RedisResultCallback &&resultCallback,
         "EXEC");
 }
 
-void RedisTransactionImpl::execCommandAsync(
+void RedisTransactionImpl::execFormattedCommandAsync(
+    std::string &&command,
     RedisResultCallback &&resultCallback,
-    RedisExceptionCallback &&exceptionCallback,
-    std::string command,
-    ...) noexcept
+    RedisExceptionCallback &&exceptionCallback)
 {
     if (isExecutedOrCancelled_)
     {
@@ -49,20 +48,17 @@ void RedisTransactionImpl::execCommandAsync(
     }
     if (timeout_ <= 0.0)
     {
-        va_list args;
-        va_start(args, command);
-        connPtr_->sendvCommand(
-            command,
-            std::move(resultCallback),
-            [thisPtr = shared_from_this(),
-             exceptionCallback =
-                 std::move(exceptionCallback)](const RedisException &err) {
-                LOG_ERROR << err.what();
-                thisPtr->isExecutedOrCancelled_ = true;
-                exceptionCallback(err);
-            },
-            args);
-        va_end(args);
+        connPtr_->sendFormattedCommand(std::move(command),
+                                       std::move(resultCallback),
+                                       [thisPtr = shared_from_this(),
+                                        exceptionCallback =
+                                            std::move(exceptionCallback)](
+                                           const RedisException &err) {
+                                           LOG_ERROR << err.what();
+                                           thisPtr->isExecutedOrCancelled_ =
+                                               true;
+                                           exceptionCallback(err);
+                                       });
     }
     else
     {
@@ -78,10 +74,8 @@ void RedisTransactionImpl::execCommandAsync(
                                                "Command execution timeout"));
                 }
             });
-        va_list args;
-        va_start(args, command);
-        connPtr_->sendvCommand(
-            command,
+        connPtr_->sendFormattedCommand(
+            std::move(command),
             [resultCallback = std::move(resultCallback),
              timeoutFlagPtr](const RedisResult &result) {
                 if (timeoutFlagPtr->done())
@@ -100,11 +94,15 @@ void RedisTransactionImpl::execCommandAsync(
                 thisPtr->isExecutedOrCancelled_ = true;
                 if (*expCbPtr)
                     (*expCbPtr)(err);
-            },
-            args);
-        va_end(args);
+            });
         timeoutFlagPtr->runTimer();
     }
+}
+
+void RedisTransactionImpl::onFormatError(const RedisException &err)
+{
+    LOG_ERROR << err.what();
+    isExecutedOrCancelled_ = true;
 }
 
 void RedisTransactionImpl::doBegin()

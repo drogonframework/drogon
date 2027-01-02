@@ -287,6 +287,69 @@ struct Retry : public std::enable_shared_from_this<Retry>
 };
 }  // namespace
 
+DROGON_TEST(RedisCommandArgv)
+{
+    const auto toString = [](const RedisResult &r) { return r.asString(); };
+    const auto toInteger = [](const RedisResult &r) { return r.asInteger(); };
+    const std::string binary("a %s\r\n\0%", 9);
+    for (const double timeout : {-1.0, 5.0})
+    {
+        auto client = RedisClient::newRedisClient(
+            trantor::InetAddress("127.0.0.1", 6379));
+        client->setTimeout(timeout);
+        // The client is not connected yet
+        CHECK_THROWS_AS(client->execCommandArgvSync(toString, {}),
+                        RedisException);
+        CHECK_THROWS_AS(client->execCommandSync(toString, "get %"),
+                        RedisException);
+        CHECK(client->execCommandArgvSync(toString, {"echo", binary}) ==
+              binary);
+
+        std::vector<std::string> keys;
+        for (int i = 0; i < 1000; ++i)
+            keys.push_back("argv " + std::to_string(i));
+        std::vector<std::string_view> mset{"mset"};
+        std::vector<std::string_view> del{"del"};
+        for (const auto &key : keys)
+        {
+            mset.insert(mset.end(), {key, binary});
+            del.push_back(key);
+        }
+        CHECK(client->execCommandArgvSync(toString, mset) == "OK");
+        CHECK(client->execCommandArgvSync(toInteger, del) == 1000);
+
+#ifdef __cpp_impl_coroutine
+        auto echo = [client, binary]() -> drogon::Task<std::string> {
+            auto result =
+                co_await client->execCommandArgvCoro({"echo", binary});
+            co_return result.asString();
+        };
+        CHECK(drogon::sync_wait(echo()) == binary);
+#endif
+
+        auto transaction = client->newTransaction();
+        CHECK(transaction->execCommandArgvSync(toString, {"echo", binary}) ==
+              "QUEUED");
+        std::promise<std::string> executed;
+        transaction->execute(
+            [&executed](const RedisResult &r) {
+                executed.set_value(r.asArray().at(0).asString());
+            },
+            [&executed](const RedisException &err) {
+                executed.set_value(err.what());
+            });
+        CHECK(executed.get_future().get() == binary);
+
+        // An invalid command cancels the transaction
+        transaction.reset();
+        transaction = client->newTransaction();
+        CHECK_THROWS_AS(transaction->execCommandArgvSync(toString, {}),
+                        RedisException);
+        CHECK_THROWS_AS(transaction->execCommandArgvSync(toString, {"ping"}),
+                        RedisException);
+    }
+}
+
 DROGON_TEST(RedisRetryAfterDisconnect)
 {
     BreakingServer server;

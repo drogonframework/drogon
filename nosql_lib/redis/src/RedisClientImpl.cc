@@ -37,6 +37,53 @@ std::shared_ptr<RedisClient> RedisClient::newRedisClient(
     return client;
 }
 
+void RedisClient::execCommandAsync(RedisResultCallback &&resultCallback,
+                                   RedisExceptionCallback &&exceptionCallback,
+                                   std::string command,
+                                   ...) noexcept
+{
+    LOG_TRACE << "redis command: " << command;
+    std::string formattedCommand;
+    va_list args;
+    va_start(args, command);
+    try
+    {
+        formattedCommand = RedisConnection::getFormattedCommand(command, args);
+    }
+    catch (const RedisException &err)
+    {
+        va_end(args);
+        onFormatError(err);
+        exceptionCallback(err);
+        return;
+    }
+    va_end(args);
+    execFormattedCommandAsync(std::move(formattedCommand),
+                              std::move(resultCallback),
+                              std::move(exceptionCallback));
+}
+
+void RedisClient::execCommandArgvAsync(
+    RedisResultCallback &&resultCallback,
+    RedisExceptionCallback &&exceptionCallback,
+    const std::vector<std::string_view> &args) noexcept
+{
+    std::string formattedCommand;
+    try
+    {
+        formattedCommand = RedisConnection::getFormattedCommand(args);
+    }
+    catch (const RedisException &err)
+    {
+        onFormatError(err);
+        exceptionCallback(err);
+        return;
+    }
+    execFormattedCommandAsync(std::move(formattedCommand),
+                              std::move(resultCallback),
+                              std::move(exceptionCallback));
+}
+
 RedisClientImpl::RedisClientImpl(const trantor::InetAddress &serverAddress,
                                  std::string hostname,
                                  size_t numberOfConnections,
@@ -177,21 +224,16 @@ RedisConnectionPtr RedisClientImpl::newSubscribeConnection(
     return conn;
 }
 
-void RedisClientImpl::execCommandAsync(
+void RedisClientImpl::execFormattedCommandAsync(
+    std::string &&command,
     RedisResultCallback &&resultCallback,
-    RedisExceptionCallback &&exceptionCallback,
-    std::string command,
-    ...) noexcept
+    RedisExceptionCallback &&exceptionCallback)
 {
     if (timeout_ > 0.0)
     {
-        va_list args;
-        va_start(args, command);
-        execCommandAsyncWithTimeout(command,
+        execCommandAsyncWithTimeout(std::move(command),
                                     std::move(resultCallback),
-                                    std::move(exceptionCallback),
-                                    args);
-        va_end(args);
+                                    std::move(exceptionCallback));
         return;
     }
     RedisConnectionPtr connPtr;
@@ -212,29 +254,21 @@ void RedisClientImpl::execCommandAsync(
     }
     if (connPtr)
     {
-        va_list args;
-        va_start(args, command);
-        connPtr->sendvCommand(command,
-                              std::move(resultCallback),
-                              std::move(exceptionCallback),
-                              args);
-        va_end(args);
+        connPtr->sendFormattedCommand(std::move(command),
+                                      std::move(resultCallback),
+                                      std::move(exceptionCallback));
     }
     else
     {
         LOG_TRACE << "no connection available, push command to buffer";
-        va_list args;
-        va_start(args, command);
-        auto formattedCmd = RedisConnection::getFormattedCommand(command, args);
-        va_end(args);
         std::lock_guard<std::mutex> lock(connectionsMutex_);
         tasks_.emplace_back(
             std::make_shared<std::function<void(const RedisConnectionPtr &)>>(
                 [resultCallback = std::move(resultCallback),
                  exceptionCallback = std::move(exceptionCallback),
-                 formattedCmd = std::move(formattedCmd)](
+                 command = std::move(command)](
                     const RedisConnectionPtr &connPtr) mutable {
-                    connPtr->sendFormattedCommand(std::move(formattedCmd),
+                    connPtr->sendFormattedCommand(std::move(command),
                                                   std::move(resultCallback),
                                                   std::move(exceptionCallback));
                 }));
@@ -387,10 +421,9 @@ void RedisClientImpl::handleNextTask(const RedisConnectionPtr &connPtr)
 }
 
 void RedisClientImpl::execCommandAsyncWithTimeout(
-    const std::string &command,
+    std::string &&command,
     RedisResultCallback &&resultCallback,
-    RedisExceptionCallback &&exceptionCallback,
-    va_list ap)
+    RedisExceptionCallback &&exceptionCallback)
 {
     auto expCbPtr =
         std::make_shared<RedisExceptionCallback>(std::move(exceptionCallback));
@@ -459,22 +492,20 @@ void RedisClientImpl::execCommandAsyncWithTimeout(
     }
     if (connPtr)
     {
-        connPtr->sendvCommand(command,
-                              std::move(newResultCallback),
-                              std::move(newExceptionCallback),
-                              ap);
+        connPtr->sendFormattedCommand(std::move(command),
+                                      std::move(newResultCallback),
+                                      std::move(newExceptionCallback));
     }
     else
     {
         LOG_TRACE << "no connection available, push command to buffer";
-        auto formattedCmd = RedisConnection::getFormattedCommand(command, ap);
         auto bfCbPtr =
             std::make_shared<std::function<void(const RedisConnectionPtr &)>>(
                 [resultCallback = std::move(newResultCallback),
                  exceptionCallback = std::move(newExceptionCallback),
-                 formattedCmd = std::move(formattedCmd)](
+                 command = std::move(command)](
                     const RedisConnectionPtr &connPtr) mutable {
-                    connPtr->sendFormattedCommand(std::move(formattedCmd),
+                    connPtr->sendFormattedCommand(std::move(command),
                                                   std::move(resultCallback),
                                                   std::move(exceptionCallback));
                 });

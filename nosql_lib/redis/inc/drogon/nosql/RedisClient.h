@@ -18,6 +18,8 @@
 #include <drogon/nosql/RedisException.h>
 #include <drogon/nosql/RedisSubscriber.h>
 #include <string>
+#include <string_view>
+#include <vector>
 #include <trantor/net/InetAddress.h>
 #include <trantor/utils/Logger.h>
 #include <memory>
@@ -125,10 +127,36 @@ class DROGON_EXPORT RedisClient
        }, "get %s", key.data());
        @endcode
      */
-    virtual void execCommandAsync(RedisResultCallback &&resultCallback,
-                                  RedisExceptionCallback &&exceptionCallback,
-                                  std::string command,
-                                  ...) noexcept = 0;
+    void execCommandAsync(RedisResultCallback &&resultCallback,
+                          RedisExceptionCallback &&exceptionCallback,
+                          std::string command,
+                          ...) noexcept;
+
+    /**
+     * @brief Execute a redis command given as a list of arguments
+     *
+     * Use this method when the number of arguments is known only at runtime.
+     * The arguments can contain any bytes.
+     *
+     * @param resultCallback The callback is called when a redis reply is
+     * received successfully.
+     * @param exceptionCallback The callback is called when an error occurs,
+     * also when args is empty.
+     * @param args The name of the command and its arguments. They are copied
+     * before the method returns.
+     * For example:
+     * @code
+       std::vector<std::string_view> args{"del"};
+       args.insert(args.end(), keys.begin(), keys.end());
+       redisClientPtr->execCommandArgvAsync(resultCallback,
+                                            exceptionCallback,
+                                            args);
+       @endcode
+     */
+    void execCommandArgvAsync(
+        RedisResultCallback &&resultCallback,
+        RedisExceptionCallback &&exceptionCallback,
+        const std::vector<std::string_view> &args) noexcept;
 
     /**
      * @brief Execute a redis command synchronously
@@ -196,6 +224,40 @@ class DROGON_EXPORT RedisClient
             },
             command,
             std::forward<Args>(args)...);
+
+        return prom.get_future().get();
+    }
+
+    /**
+     * @brief Execute a redis command given as a list of arguments
+     * synchronously
+     *
+     * @param processFunc Function to extract data from redis result.
+     * @param args The name of the command and its arguments.
+     * @return Returns the same value as process callback.
+     */
+    template <typename F>
+    std::invoke_result_t<F, const RedisResult &> execCommandArgvSync(
+        F &&processFunc,
+        const std::vector<std::string_view> &args)
+    {
+        using Ret = std::invoke_result_t<F, const RedisResult &>;
+        std::promise<Ret> prom;
+        execCommandArgvAsync(
+            [&processFunc, &prom](const RedisResult &result) {
+                try
+                {
+                    prom.set_value(processFunc(result));
+                }
+                catch (...)
+                {
+                    prom.set_exception(std::current_exception());
+                }
+            },
+            [&prom](const RedisException &err) {
+                prom.set_exception(std::make_exception_ptr(err));
+            },
+            args);
 
         return prom.get_future().get();
     }
@@ -288,6 +350,28 @@ class DROGON_EXPORT RedisClient
     }
 
     /**
+     * @brief Send a Redis command given as a list of arguments and await the
+     * RedisResult in a coroutine.
+     *
+     * @param args The name of the command and its arguments. Their data must be
+     * valid until the awaiter is awaited.
+     * @return internal::RedisAwaiter that can be awaited in a coroutine.
+     */
+    internal::RedisAwaiter execCommandArgvCoro(
+        std::vector<std::string_view> args)
+    {
+        return internal::RedisAwaiter(
+            [this,
+             args =
+                 std::move(args)](RedisResultCallback &&resultCallback,
+                                  RedisExceptionCallback &&exceptionCallback) {
+                execCommandArgvAsync(std::move(resultCallback),
+                                     std::move(exceptionCallback),
+                                     args);
+            });
+    }
+
+    /**
      * @brief await a RedisTransactionPtr in a coroutine.
      *
      * @return internal::RedisTransactionAwaiter that can be awaited in a
@@ -310,6 +394,19 @@ class DROGON_EXPORT RedisClient
         return internal::RedisTransactionAwaiter(this);
     }
 #endif
+
+  private:
+    /// Sends a command in the format of the Redis protocol.
+    virtual void execFormattedCommandAsync(
+        std::string &&command,
+        RedisResultCallback &&resultCallback,
+        RedisExceptionCallback &&exceptionCallback) = 0;
+
+    /// Called before the exception callback of a command that can not be
+    /// formatted.
+    virtual void onFormatError(const RedisException &)
+    {
+    }
 };
 
 class DROGON_EXPORT RedisTransaction : public RedisClient
