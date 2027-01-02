@@ -2,8 +2,15 @@
 #include <drogon/nosql/RedisClient.h>
 #include <drogon/drogon_test.h>
 #include <drogon/drogon.h>
+#include <trantor/net/EventLoopThread.h>
+#include <trantor/net/TcpServer.h>
+#include <functional>
+#include <future>
 #include <iostream>
+#include <memory>
+#include <string>
 #include <thread>
+#include <vector>
 
 using namespace std::chrono_literals;
 using namespace drogon::nosql;
@@ -181,6 +188,189 @@ DROGON_TEST(RedisTest)
     {
         MANDATE(err.what());
     }
+}
+
+namespace
+{
+// Sends firstReply to the first command and closes its connection, then answers
+// nil to each command.
+class BreakingServer
+{
+  public:
+    explicit BreakingServer(const std::string &firstReply = "")
+    {
+        thread_.run();
+        server_ = std::make_unique<trantor::TcpServer>(
+            thread_.getLoop(),
+            trantor::InetAddress("127.0.0.1", 0),
+            "BreakingServer");
+        server_->setRecvMessageCallback(
+            [this, firstReply](const trantor::TcpConnectionPtr &conn,
+                               trantor::MsgBuffer *buffer) {
+                buffer->retrieveAll();
+                if (!broken_)
+                {
+                    broken_ = true;
+                    if (firstReply.empty())
+                    {
+                        conn->forceClose();
+                        return;
+                    }
+                    conn->send(firstReply);
+                    conn->shutdown();
+                    return;
+                }
+                conn->send("$-1\r\n");
+            });
+        server_->setConnectionCallback(
+            [this](const trantor::TcpConnectionPtr &conn) {
+                if (conn->disconnected() && !lost_)
+                {
+                    lost_ = true;
+                    lostPromise_.set_value();
+                }
+            });
+        server_->start();
+    }
+
+    ~BreakingServer()
+    {
+        server_->stop();
+    }
+
+    // Waits until the client closes its side of the first connection.
+    bool waitForDisconnection()
+    {
+        return lostPromise_.get_future().wait_for(10s) ==
+               std::future_status::ready;
+    }
+
+    RedisClientPtr newClient() const
+    {
+        return RedisClient::newRedisClient(server_->address(), 1);
+    }
+
+  private:
+    trantor::EventLoopThread thread_;
+    std::unique_ptr<trantor::TcpServer> server_;
+    bool broken_{false};
+    bool lost_{false};
+    std::promise<void> lostPromise_;
+};
+
+// Sends the command again from the exception callback, at most 20 times.
+// Gives the number of errors before the reply.
+struct Retry : public std::enable_shared_from_this<Retry>
+{
+    explicit Retry(RedisClientPtr redis) : client(std::move(redis))
+    {
+    }
+
+    void send()
+    {
+        client->execCommandAsync(
+            [self = shared_from_this()](const RedisResult &) {
+                self->done.set_value(self->errors);
+            },
+            [self = shared_from_this()](const RedisException &) {
+                if (++self->errors == 20)
+                    self->done.set_value(self->errors);
+                else
+                    self->send();
+            },
+            "get key");
+    }
+
+    RedisClientPtr client;
+    int errors{0};
+    std::promise<int> done;
+};
+}  // namespace
+
+DROGON_TEST(RedisRetryAfterDisconnect)
+{
+    BreakingServer server;
+    auto retry = std::make_shared<Retry>(server.newClient());
+    auto errors = retry->done.get_future();
+    retry->send();
+    // The client connects again after 2 seconds.
+    REQUIRE(errors.wait_for(10s) == std::future_status::ready);
+    CHECK(errors.get() == 1);
+}
+
+DROGON_TEST(RedisReleaseTransactionAfterDisconnect)
+{
+    BreakingServer server;
+    auto client = server.newClient();
+    std::promise<void> broken;
+    std::shared_ptr<RedisTransaction> transaction;
+    client->newTransactionAsync([&](const RedisTransactionPtr &trans) {
+        transaction = trans;
+        trans->execCommandAsync([](const RedisResult &) {},
+                                [&broken](const RedisException &) {
+                                    broken.set_value();
+                                },
+                                "get key");
+    });
+    REQUIRE(broken.get_future().wait_for(10s) == std::future_status::ready);
+    // The transaction must not give the lost connection back to the client.
+    std::this_thread::sleep_for(100ms);
+    transaction.reset();
+
+    auto retry = std::make_shared<Retry>(client);
+    auto errors = retry->done.get_future();
+    retry->send();
+    REQUIRE(errors.wait_for(10s) == std::future_status::ready);
+    CHECK(errors.get() == 0);
+}
+
+DROGON_TEST(RedisReleaseIdleTransactionAfterDisconnect)
+{
+    BreakingServer server("+OK\r\n");
+    auto client = server.newClient();
+    std::promise<RedisTransactionPtr> begun;
+    client->newTransactionAsync(
+        [&begun](const RedisTransactionPtr &trans) { begun.set_value(trans); });
+    auto transaction = begun.get_future().get();
+    REQUIRE(server.waitForDisconnection());
+
+    // The reply comes from the new connection. At that time only the
+    // transaction owns the lost one. Keep the event loop busy, so that DISCARD
+    // stays in its queue until the transaction is destroyed.
+    std::promise<void> busy;
+    std::promise<void> released;
+    client->execCommandAsync(
+        [&](const RedisResult &) {
+            busy.set_value();
+            released.get_future().wait();
+        },
+        [](const RedisException &) {},
+        "get key");
+    REQUIRE(busy.get_future().wait_for(10s) == std::future_status::ready);
+    transaction.reset();
+    released.set_value();
+
+    auto retry = std::make_shared<Retry>(client);
+    auto errors = retry->done.get_future();
+    retry->send();
+    REQUIRE(errors.wait_for(10s) == std::future_status::ready);
+    CHECK(errors.get() == 0);
+}
+
+DROGON_TEST(RedisCloseWhileConnecting)
+{
+    BreakingServer server;
+    // The delays close the clients at different steps of the connection.
+    std::vector<RedisClientPtr> clients;
+    for (int i = 0; i < 100; ++i)
+    {
+        clients.push_back(server.newClient());
+        std::this_thread::sleep_for(std::chrono::microseconds(i * 4));
+        clients.back()->closeAll();
+    }
+    std::this_thread::sleep_for(100ms);
+    clients.clear();
+    SUCCESS();
 }
 
 int main(int argc, char **argv)
