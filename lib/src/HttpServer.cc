@@ -1424,6 +1424,7 @@ static inline HttpResponsePtr getCompressedResponse(
             }
             newResp->setBody(std::move(strCompress));
             newResp->addHeader("Content-Encoding", "br");
+            newResp->removeHeader("accept-ranges");
         }
         else
         {
@@ -1451,6 +1452,7 @@ static inline HttpResponsePtr getCompressedResponse(
             }
             newResp->setBody(std::move(strCompress));
             newResp->addHeader("Content-Encoding", "zstd");
+            newResp->removeHeader("accept-ranges");
         }
         else
         {
@@ -1477,6 +1479,7 @@ static inline HttpResponsePtr getCompressedResponse(
             }
             newResp->setBody(std::move(strCompress));
             newResp->addHeader("Content-Encoding", "gzip");
+            newResp->removeHeader("accept-ranges");
         }
         else
         {
