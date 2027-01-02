@@ -1133,6 +1133,10 @@ void HttpAppFrameworkImpl::finishShutdown()
         loop->quit();
     }
     ioLoopThreadPool_->wait();
+    // The I/O loops can use the sessions until they end. Don't leave the
+    // sessions to the destructor of the app, which runs when other static
+    // objects, such as the output function of the logger, may be gone.
+    sessionManagerPtr_.reset();
     getLoop()->quit();
 }
 
