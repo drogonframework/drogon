@@ -308,6 +308,9 @@ int main()
     app().setImplicitPage("page.html");
     app().addALocation("/a-directory-alias/", "", "a-directory/");
     app().addALocation("/flat/", "", "./", false, true, false);
+    app().addALocation("/certs/", "application/x-x509-ca-cert", "./");
+    app().setStaticFileHeaders(
+        {{"Cross-Origin-Resource-Policy", "cross-origin"}});
     auto &json = app().getCustomConfig();
     if (json.empty())
     {

@@ -485,6 +485,21 @@ void StaticFileRouter::sendStaticFileResponse(
                             resp->addHeader("Expires", std::string(buf, len));
                         }
                     }
+                    if (resp->statusCode() != k404NotFound)
+                    {
+                        if (resp->getContentType() ==
+                                CT_APPLICATION_OCTET_STREAM &&
+                            !defaultContentType.empty())
+                        {
+                            resp->setContentTypeCodeAndCustomString(
+                                CT_CUSTOM, defaultContentType);
+                        }
+                        for (const auto &header : headers_)
+                        {
+                            resp->addHeader(header.first, header.second);
+                        }
+                        addVary(resp);
+                    }
                     callback(resp);
                     return;
                 }

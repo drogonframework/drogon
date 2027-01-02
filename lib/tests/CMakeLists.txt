@@ -91,6 +91,7 @@ if (BUILD_CTL)
       integration_test/client/ExpectContinueTest.cc
       integration_test/client/RequestStreamTest.cc
       integration_test/client/ContentLengthFramingTest.cc
+      integration_test/client/StaticFileRangeHeadersTest.cc
       integration_test/client/StaticFileTraversalTest.cc
       integration_test/client/PathPlusSignTest.cc)
 
