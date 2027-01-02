@@ -895,6 +895,7 @@ if(DOXYGEN_FOUND)
                    README.md
                    README.zh-CN.md
                    README.zh-TW.md
+                   README.ar-EG.md
                    ChangeLog.md
                    CONTRIBUTING.md
                    ${DROGON_HEADERS}
