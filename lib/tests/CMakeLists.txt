@@ -16,7 +16,9 @@ set(UNITTEST_SOURCES
     unittests/HttpDateTest.cc
     unittests/HttpHeaderTest.cc
     unittests/HttpUtilsTest.cc
+    unittests/HttpResponseCompressionTest.cc
     unittests/HttpResponseSwapTest.cc
+    unittests/NotFoundResponseTest.cc
     unittests/HttpClientProxyTest.cc
     unittests/HttpClientTimeoutTest.cc
     unittests/MD5Test.cc

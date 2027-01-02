@@ -831,7 +831,7 @@ void doTest(const HttpClientPtr &client, std::shared_ptr<test::Case> TEST_CTX)
             REQUIRE(result == ReqResult::Ok);
             CHECK(resp->getStatusCode() == k200OK);
             CHECK(resp->getHeader("content-length") == "1000000");
-            CHECK(resp->getHeader("accept-range") == "bytes");
+            CHECK(resp->getHeader("accept-ranges") == "bytes");
         });
 
     req = HttpRequest::newHttpRequest();
@@ -866,6 +866,62 @@ void doTest(const HttpClientPtr &client, std::shared_ptr<test::Case> TEST_CTX)
                             CHECK(resp->getStatusCode() == k206PartialContent);
                             CHECK(resp->getBody() == "01234567890123456789");
                         });
+
+    // A range that covers the whole file is still a partial response
+    req = HttpRequest::newHttpRequest();
+    req->setPath("/range-test.txt");
+    req->addHeader("range", "bytes=0-");
+    client->sendRequest(
+        req, [req, TEST_CTX](ReqResult result, const HttpResponsePtr &resp) {
+            REQUIRE(result == ReqResult::Ok);
+            CHECK(resp->getStatusCode() == k206PartialContent);
+            CHECK(resp->getBody().size() == 1'000'000);
+            CHECK(resp->getHeader("Content-Range") == "bytes 0-999999/1000000");
+        });
+
+    req = HttpRequest::newHttpRequest();
+    req->setPath("/range-test.txt");
+    req->addHeader("range", "bytes=0-999999");
+    client->sendRequest(
+        req, [req, TEST_CTX](ReqResult result, const HttpResponsePtr &resp) {
+            REQUIRE(result == ReqResult::Ok);
+            CHECK(resp->getStatusCode() == k206PartialContent);
+            CHECK(resp->getBody().size() == 1'000'000);
+            CHECK(resp->getHeader("Content-Range") == "bytes 0-999999/1000000");
+        });
+
+    req = HttpRequest::newHttpRequest();
+    req->setPath("/range-test.txt");
+    req->addHeader("range", "bytes=-2000000");
+    client->sendRequest(
+        req, [req, TEST_CTX](ReqResult result, const HttpResponsePtr &resp) {
+            REQUIRE(result == ReqResult::Ok);
+            CHECK(resp->getStatusCode() == k206PartialContent);
+            CHECK(resp->getBody().size() == 1'000'000);
+            CHECK(resp->getHeader("Content-Range") == "bytes 0-999999/1000000");
+        });
+
+    // Ranges are cut from the uncompressed file, so compressed responses must
+    // not advertise them: page.html is compressed on the fly, index.html has a
+    // precompressed index.html.gz
+    for (const auto *path : {"/a-directory/page.html", "/index.html"})
+    {
+        for (const auto *encoding : {"gzip", "identity"})
+        {
+            req = HttpRequest::newHttpRequest();
+            req->setPath(path);
+            req->addHeader("accept-encoding", encoding);
+            client->sendRequest(
+                req,
+                [req, TEST_CTX, compressed = encoding == std::string("gzip")](
+                    ReqResult result, const HttpResponsePtr &resp) {
+                    REQUIRE(result == ReqResult::Ok);
+                    CHECK(resp->getStatusCode() == k200OK);
+                    CHECK(resp->getHeader("accept-ranges") ==
+                          (compressed ? "" : "bytes"));
+                });
+        }
+    }
 
     // Using .. to access a upper directory should be permitted as long as
     // it never leaves the document root

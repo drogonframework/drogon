@@ -175,11 +175,14 @@ HttpResponsePtr HttpResponse::newNotFoundResponse(const HttpRequestPtr &req)
                     resp = HttpResponse::newHttpViewResponse("drogon::NotFound",
                                                              data);
                     resp->setStatusCode(k404NotFound);
-                    resp->setExpiredTime(0);
                 });
             });
             LOG_TRACE << "Use cached 404 response";
-            return thread404Pages.getThreadData();
+            // Hand out a copy here too, or whatever an advice adds to one 404
+            // response stays in the cached page and is sent to later clients.
+            return std::make_shared<HttpResponseImpl>(
+                *static_cast<HttpResponseImpl *>(
+                    thread404Pages.getThreadData().get()));
         }
         else
         {
@@ -1215,6 +1218,13 @@ bool HttpResponseImpl::shouldBeCompressed() const
 {
     // If the developer said "No" stop immediately.
     if (!allowCompression_)
+    {
+        return false;
+    }
+
+    // Content-Range counts the bytes of the uncompressed file.
+    if (statusCode() == k206PartialContent &&
+        getHeaderBy("content-range").compare(0, 6, "bytes ") == 0)
     {
         return false;
     }

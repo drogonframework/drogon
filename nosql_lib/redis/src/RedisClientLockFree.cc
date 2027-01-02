@@ -346,7 +346,7 @@ std::shared_ptr<RedisTransaction> RedisClientLockFree::makeTransaction(
         [thisWeakPtr, connPtr](RedisTransactionImpl *p) {
             delete p;
             auto thisPtr = thisWeakPtr.lock();
-            if (thisPtr)
+            if (thisPtr && !connPtr->isClosed())
             {
                 thisPtr->readyConnections_.push_back(connPtr);
                 thisPtr->handleNextTask(connPtr);

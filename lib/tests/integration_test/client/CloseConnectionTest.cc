@@ -217,6 +217,38 @@ DROGON_TEST(CloseConnectionHttp10KeepAliveTest)
     CHECK(result->serverClosed == false);
 }
 
+// A stream response announced as chunked must also be sent as chunks when the
+// client asks to close the connection afterwards.
+DROGON_TEST(CloseConnectionStreamResponseTest)
+{
+    const std::string probe =
+        "GET /api/v1/keepalive_probe HTTP/1.1\r\n"
+        "Host: 127.0.0.1:8848\r\n\r\n";
+    const std::string stream =
+        "GET /api/v1/stream_response HTTP/1.1\r\n"
+        "Host: 127.0.0.1:8848\r\n"
+        "Connection: close\r\n\r\n";
+
+    // Alone, and pipelined behind another request. The trailing probes are
+    // never answered: they keep the exchange going until the server hangs up,
+    // so that the whole body has been received.
+    for (const auto &request : {stream, probe + stream})
+    {
+        auto result = exchange({request, probe, probe});
+        REQUIRE(result != nullptr);
+        CHECK(result->serverClosed == true);
+
+        const auto pos = result->data.rfind("\r\n\r\n0");
+        REQUIRE(pos != std::string::npos);
+        CHECK(result->data.find("transfer-encoding: chunked\r\n") !=
+              std::string::npos);
+        const auto body = result->data.substr(pos + 4);
+        // The chunk size may have leading zeroes.
+        CHECK(body.substr(body.find_first_not_of('0')) ==
+              "8\r\nstreamed\r\n0\r\n\r\n");
+    }
+}
+
 // The cached 404 response object is reused across requests. One client sending
 // "Connection: close" must not leave that shared object permanently marked as
 // close-on-send for every later client.

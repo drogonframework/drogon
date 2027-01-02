@@ -455,6 +455,13 @@ void StaticFileRouter::sendStaticFileResponse(
                                                       ct.first,
                                                       std::string(ct.second),
                                                       req);
+                    // newFileResponse() answers 200 when the range covers the
+                    // whole file, e.g. "bytes=0-".
+                    if (resp->statusCode() == k200OK &&
+                        !resp->getHeader("content-range").empty())
+                    {
+                        resp->setStatusCode(k206PartialContent);
+                    }
                     if (!fileStat.modifiedTimeStr_.empty())
                     {
                         resp->addHeader("Last-Modified",
@@ -651,9 +658,10 @@ void StaticFileRouter::sendStaticFileResponse(
                 resp->addHeader("Expires", std::string(buf, len));
             }
         }
-        if (enableRange_)
+        // Ranges are always taken from the uncompressed file.
+        if (enableRange_ && contentEncoding.empty())
         {
-            resp->addHeader("accept-range", "bytes");
+            resp->addHeader("accept-ranges", "bytes");
         }
         if (!headers_.empty())
         {
