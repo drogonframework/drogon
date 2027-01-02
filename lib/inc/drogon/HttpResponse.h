@@ -512,7 +512,7 @@ class DROGON_EXPORT HttpResponse
     /// Create a response that returns a file to the client from a callback
     /// function
     /**
-     * @note if the Connection is keep-alive and the Content-Length header is
+     * @note if the request is not HTTP/1.0 and the Content-Length header is
      * not set, the stream data is sent with Transfer-Encoding: chunked.
      * @param callback function to retrieve the stream data (stream ends when a
      *                 zero size is returned) the callback will be called with
