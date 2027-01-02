@@ -81,6 +81,39 @@ class RedisConnection : public trantor::NonCopyable,
     {
         char *cmd{nullptr};
         auto len = redisvFormatCommand(&cmd, command.c_str(), ap);
+        return takeFormattedCommand(cmd, len);
+    }
+
+    static std::string getFormattedCommand(
+        const std::vector<std::string_view> &args) noexcept(false)
+    {
+        if (args.empty())
+        {
+            // Redis does not reply to an empty command
+            throw RedisException(RedisErrorCode::kInternalError,
+                                 "Empty command");
+        }
+        std::vector<const char *> data;
+        std::vector<size_t> lengths;
+        data.reserve(args.size());
+        lengths.reserve(args.size());
+        for (const auto &arg : args)
+        {
+            data.push_back(arg.data());
+            lengths.push_back(arg.size());
+        }
+        char *cmd{nullptr};
+        auto len = redisFormatCommandArgv(&cmd,
+                                          static_cast<int>(args.size()),
+                                          data.data(),
+                                          lengths.data());
+        return takeFormattedCommand(cmd, len);
+    }
+
+    // Copies the command that hiredis allocated, and frees it
+    static std::string takeFormattedCommand(char *cmd,
+                                            long long len) noexcept(false)
+    {
         if (len == -1)
         {
             throw RedisException(RedisErrorCode::kInternalError,
@@ -98,34 +131,6 @@ class RedisConnection : public trantor::NonCopyable,
         }
         std::string fullCommand{cmd, static_cast<size_t>(len)};
         redisFreeCommand(cmd);
-        return fullCommand;
-    }
-
-    static std::string getFormattedCommand(
-        const std::vector<std::string_view> &args) noexcept(false)
-    {
-        if (args.empty())
-        {
-            // Redis does not reply to an empty command
-            throw RedisException(RedisErrorCode::kInternalError,
-                                 "Empty command");
-        }
-        // "$<length>\r\n<data>\r\n" for each argument
-        constexpr size_t maxOverhead = 1 + 20 + 2 + 2;
-        size_t size = maxOverhead;
-        for (const auto &arg : args)
-        {
-            size += maxOverhead + arg.size();
-        }
-        std::string fullCommand;
-        fullCommand.reserve(size);
-        fullCommand.append("*").append(std::to_string(args.size()));
-        fullCommand.append("\r\n");
-        for (const auto &arg : args)
-        {
-            fullCommand.append("$").append(std::to_string(arg.size()));
-            fullCommand.append("\r\n").append(arg).append("\r\n");
-        }
         return fullCommand;
     }
 

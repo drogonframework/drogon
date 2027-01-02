@@ -37,6 +37,53 @@ std::shared_ptr<RedisClient> RedisClient::newRedisClient(
     return client;
 }
 
+void RedisClient::execCommandAsync(RedisResultCallback &&resultCallback,
+                                   RedisExceptionCallback &&exceptionCallback,
+                                   std::string command,
+                                   ...) noexcept
+{
+    LOG_TRACE << "redis command: " << command;
+    std::string formattedCommand;
+    va_list args;
+    va_start(args, command);
+    try
+    {
+        formattedCommand = RedisConnection::getFormattedCommand(command, args);
+    }
+    catch (const RedisException &err)
+    {
+        va_end(args);
+        onFormatError(err);
+        exceptionCallback(err);
+        return;
+    }
+    va_end(args);
+    execFormattedCommandAsync(std::move(formattedCommand),
+                              std::move(resultCallback),
+                              std::move(exceptionCallback));
+}
+
+void RedisClient::execCommandArgvAsync(
+    RedisResultCallback &&resultCallback,
+    RedisExceptionCallback &&exceptionCallback,
+    const std::vector<std::string_view> &args) noexcept
+{
+    std::string formattedCommand;
+    try
+    {
+        formattedCommand = RedisConnection::getFormattedCommand(args);
+    }
+    catch (const RedisException &err)
+    {
+        onFormatError(err);
+        exceptionCallback(err);
+        return;
+    }
+    execFormattedCommandAsync(std::move(formattedCommand),
+                              std::move(resultCallback),
+                              std::move(exceptionCallback));
+}
+
 RedisClientImpl::RedisClientImpl(const trantor::InetAddress &serverAddress,
                                  std::string hostname,
                                  size_t numberOfConnections,
@@ -177,60 +224,14 @@ RedisConnectionPtr RedisClientImpl::newSubscribeConnection(
     return conn;
 }
 
-void RedisClientImpl::execCommandAsync(
-    RedisResultCallback &&resultCallback,
-    RedisExceptionCallback &&exceptionCallback,
-    std::string command,
-    ...) noexcept
-{
-    LOG_TRACE << "redis command: " << command;
-    std::string formattedCmd;
-    va_list args;
-    va_start(args, command);
-    try
-    {
-        formattedCmd = RedisConnection::getFormattedCommand(command, args);
-    }
-    catch (const RedisException &err)
-    {
-        va_end(args);
-        exceptionCallback(err);
-        return;
-    }
-    va_end(args);
-    execFormattedCommandAsync(std::move(formattedCmd),
-                              std::move(resultCallback),
-                              std::move(exceptionCallback));
-}
-
-void RedisClientImpl::execCommandArgvAsync(
-    RedisResultCallback &&resultCallback,
-    RedisExceptionCallback &&exceptionCallback,
-    const std::vector<std::string_view> &args) noexcept
-{
-    std::string formattedCmd;
-    try
-    {
-        formattedCmd = RedisConnection::getFormattedCommand(args);
-    }
-    catch (const RedisException &err)
-    {
-        exceptionCallback(err);
-        return;
-    }
-    execFormattedCommandAsync(std::move(formattedCmd),
-                              std::move(resultCallback),
-                              std::move(exceptionCallback));
-}
-
 void RedisClientImpl::execFormattedCommandAsync(
-    std::string &&formattedCmd,
+    std::string &&command,
     RedisResultCallback &&resultCallback,
     RedisExceptionCallback &&exceptionCallback)
 {
     if (timeout_ > 0.0)
     {
-        execCommandAsyncWithTimeout(std::move(formattedCmd),
+        execCommandAsyncWithTimeout(std::move(command),
                                     std::move(resultCallback),
                                     std::move(exceptionCallback));
         return;
@@ -253,7 +254,7 @@ void RedisClientImpl::execFormattedCommandAsync(
     }
     if (connPtr)
     {
-        connPtr->sendFormattedCommand(std::move(formattedCmd),
+        connPtr->sendFormattedCommand(std::move(command),
                                       std::move(resultCallback),
                                       std::move(exceptionCallback));
     }
@@ -265,9 +266,9 @@ void RedisClientImpl::execFormattedCommandAsync(
             std::make_shared<std::function<void(const RedisConnectionPtr &)>>(
                 [resultCallback = std::move(resultCallback),
                  exceptionCallback = std::move(exceptionCallback),
-                 formattedCmd = std::move(formattedCmd)](
+                 command = std::move(command)](
                     const RedisConnectionPtr &connPtr) mutable {
-                    connPtr->sendFormattedCommand(std::move(formattedCmd),
+                    connPtr->sendFormattedCommand(std::move(command),
                                                   std::move(resultCallback),
                                                   std::move(exceptionCallback));
                 }));
@@ -420,7 +421,7 @@ void RedisClientImpl::handleNextTask(const RedisConnectionPtr &connPtr)
 }
 
 void RedisClientImpl::execCommandAsyncWithTimeout(
-    std::string &&formattedCmd,
+    std::string &&command,
     RedisResultCallback &&resultCallback,
     RedisExceptionCallback &&exceptionCallback)
 {
@@ -491,7 +492,7 @@ void RedisClientImpl::execCommandAsyncWithTimeout(
     }
     if (connPtr)
     {
-        connPtr->sendFormattedCommand(std::move(formattedCmd),
+        connPtr->sendFormattedCommand(std::move(command),
                                       std::move(newResultCallback),
                                       std::move(newExceptionCallback));
     }
@@ -502,9 +503,9 @@ void RedisClientImpl::execCommandAsyncWithTimeout(
             std::make_shared<std::function<void(const RedisConnectionPtr &)>>(
                 [resultCallback = std::move(newResultCallback),
                  exceptionCallback = std::move(newExceptionCallback),
-                 formattedCmd = std::move(formattedCmd)](
+                 command = std::move(command)](
                     const RedisConnectionPtr &connPtr) mutable {
-                    connPtr->sendFormattedCommand(std::move(formattedCmd),
+                    connPtr->sendFormattedCommand(std::move(command),
                                                   std::move(resultCallback),
                                                   std::move(exceptionCallback));
                 });

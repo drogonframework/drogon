@@ -141,61 +141,15 @@ RedisConnectionPtr RedisClientLockFree::newSubscribeConnection(
     return conn;
 }
 
-void RedisClientLockFree::execCommandAsync(
-    RedisResultCallback &&resultCallback,
-    RedisExceptionCallback &&exceptionCallback,
-    std::string command,
-    ...) noexcept
-{
-    LOG_TRACE << "redis command: " << command;
-    std::string formattedCmd;
-    va_list args;
-    va_start(args, command);
-    try
-    {
-        formattedCmd = RedisConnection::getFormattedCommand(command, args);
-    }
-    catch (const RedisException &err)
-    {
-        va_end(args);
-        exceptionCallback(err);
-        return;
-    }
-    va_end(args);
-    execFormattedCommandAsync(std::move(formattedCmd),
-                              std::move(resultCallback),
-                              std::move(exceptionCallback));
-}
-
-void RedisClientLockFree::execCommandArgvAsync(
-    RedisResultCallback &&resultCallback,
-    RedisExceptionCallback &&exceptionCallback,
-    const std::vector<std::string_view> &args) noexcept
-{
-    std::string formattedCmd;
-    try
-    {
-        formattedCmd = RedisConnection::getFormattedCommand(args);
-    }
-    catch (const RedisException &err)
-    {
-        exceptionCallback(err);
-        return;
-    }
-    execFormattedCommandAsync(std::move(formattedCmd),
-                              std::move(resultCallback),
-                              std::move(exceptionCallback));
-}
-
 void RedisClientLockFree::execFormattedCommandAsync(
-    std::string &&formattedCmd,
+    std::string &&command,
     RedisResultCallback &&resultCallback,
     RedisExceptionCallback &&exceptionCallback)
 {
     loop_->assertInLoopThread();
     if (timeout_ > 0.0)
     {
-        execCommandAsyncWithTimeout(std::move(formattedCmd),
+        execCommandAsyncWithTimeout(std::move(command),
                                     std::move(resultCallback),
                                     std::move(exceptionCallback));
         return;
@@ -217,7 +171,7 @@ void RedisClientLockFree::execFormattedCommandAsync(
     }
     if (connPtr)
     {
-        connPtr->sendFormattedCommand(std::move(formattedCmd),
+        connPtr->sendFormattedCommand(std::move(command),
                                       std::move(resultCallback),
                                       std::move(exceptionCallback));
     }
@@ -230,9 +184,9 @@ void RedisClientLockFree::execFormattedCommandAsync(
                 [thisWeakPtr,
                  resultCallback = std::move(resultCallback),
                  exceptionCallback = std::move(exceptionCallback),
-                 formattedCmd = std::move(formattedCmd)](
+                 command = std::move(command)](
                     const RedisConnectionPtr &connPtr) mutable {
-                    connPtr->sendFormattedCommand(std::move(formattedCmd),
+                    connPtr->sendFormattedCommand(std::move(command),
                                                   std::move(resultCallback),
                                                   std::move(exceptionCallback));
                 }));
@@ -374,7 +328,7 @@ void RedisClientLockFree::handleNextTask(const RedisConnectionPtr &connPtr)
 }
 
 void RedisClientLockFree::execCommandAsyncWithTimeout(
-    std::string &&formattedCmd,
+    std::string &&command,
     RedisResultCallback &&resultCallback,
     RedisExceptionCallback &&exceptionCallback)
 {
@@ -443,7 +397,7 @@ void RedisClientLockFree::execCommandAsyncWithTimeout(
     }
     if (connPtr)
     {
-        connPtr->sendFormattedCommand(std::move(formattedCmd),
+        connPtr->sendFormattedCommand(std::move(command),
                                       std::move(newResultCallback),
                                       std::move(newExceptionCallback));
     }
@@ -454,9 +408,9 @@ void RedisClientLockFree::execCommandAsyncWithTimeout(
             std::make_shared<std::function<void(const RedisConnectionPtr &)>>(
                 [resultCallback = std::move(newResultCallback),
                  exceptionCallback = std::move(newExceptionCallback),
-                 formattedCmd = std::move(formattedCmd)](
+                 command = std::move(command)](
                     const RedisConnectionPtr &connPtr) mutable {
-                    connPtr->sendFormattedCommand(std::move(formattedCmd),
+                    connPtr->sendFormattedCommand(std::move(command),
                                                   std::move(resultCallback),
                                                   std::move(exceptionCallback));
                 });

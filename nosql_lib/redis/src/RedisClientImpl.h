@@ -43,14 +43,6 @@ class RedisClientImpl final
                     std::string username = "",
                     std::string password = "",
                     unsigned int db = 0);
-    void execCommandAsync(RedisResultCallback &&resultCallback,
-                          RedisExceptionCallback &&exceptionCallback,
-                          std::string command,
-                          ...) noexcept override;
-    void execCommandArgvAsync(
-        RedisResultCallback &&resultCallback,
-        RedisExceptionCallback &&exceptionCallback,
-        const std::vector<std::string_view> &args) noexcept override;
     ~RedisClientImpl() override;
     std::shared_ptr<RedisSubscriber> newSubscriber() noexcept override;
 
@@ -84,6 +76,10 @@ class RedisClientImpl final
     void closeAll() override;
 
   private:
+    void execFormattedCommandAsync(
+        std::string &&command,
+        RedisResultCallback &&resultCallback,
+        RedisExceptionCallback &&exceptionCallback) override;
     trantor::EventLoopThreadPool loops_;
     std::mutex connectionsMutex_;
     std::unordered_set<RedisConnectionPtr> connections_;
@@ -107,11 +103,8 @@ class RedisClientImpl final
     std::shared_ptr<RedisTransaction> makeTransaction(
         const RedisConnectionPtr &connPtr);
     void handleNextTask(const RedisConnectionPtr &connPtr);
-    void execFormattedCommandAsync(std::string &&formattedCmd,
-                                   RedisResultCallback &&resultCallback,
-                                   RedisExceptionCallback &&exceptionCallback);
     void execCommandAsyncWithTimeout(
-        std::string &&formattedCmd,
+        std::string &&command,
         RedisResultCallback &&resultCallback,
         RedisExceptionCallback &&exceptionCallback);
 };

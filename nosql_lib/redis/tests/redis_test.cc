@@ -188,110 +188,6 @@ DROGON_TEST(RedisTest)
     {
         MANDATE(err.what());
     }
-
-    // 13. Test a list of arguments with spaces, '%', '\0' and empty strings
-    const auto toString = [](const RedisResult &r) { return r.asString(); };
-    const auto toInteger = [](const RedisResult &r) { return r.asInteger(); };
-    const std::string binaryValue("a b %s %d\r\n\0c", 13);
-    try
-    {
-        MANDATE(redisClient->execCommandArgvSync(
-                    toString, {"set", "argv key", binaryValue}) == "OK");
-        MANDATE(
-            redisClient->execCommandArgvSync(toString, {"get", "argv key"}) ==
-            binaryValue);
-        MANDATE(redisClient->execCommandArgvSync(toString, {"echo", ""}) == "");
-    }
-    catch (const RedisException &err)
-    {
-        FAULT(err.what());
-    }
-
-    // 14. Test a number of arguments known only at runtime
-    try
-    {
-        std::vector<std::string> keys;
-        for (int i = 0; i < 1000; ++i)
-        {
-            keys.push_back("argv_" + std::to_string(i));
-        }
-        std::vector<std::string_view> mset{"mset"};
-        std::vector<std::string_view> del{"del"};
-        for (const auto &key : keys)
-        {
-            mset.insert(mset.end(), {key, "value"});
-            del.push_back(key);
-        }
-        MANDATE(redisClient->execCommandArgvSync(toString, mset) == "OK");
-        MANDATE(redisClient->execCommandArgvSync(toInteger, del) == 1000);
-    }
-    catch (const RedisException &err)
-    {
-        FAULT(err.what());
-    }
-
-    // 15. Test an empty list of arguments
-    try
-    {
-        redisClient->execCommandArgvSync(toString, {});
-        MANDATE(false);
-    }
-    catch (const RedisException &err)
-    {
-        MANDATE(err.code() == RedisErrorCode::kInternalError);
-    }
-
-    // 16. Test a list of arguments in a transaction
-    redisClient->newTransactionAsync(
-        [TEST_CTX](const RedisTransactionPtr &transPtr) {
-            transPtr->execCommandArgvAsync(
-                [TEST_CTX](const RedisResult &r) {
-                    MANDATE(r.asString() == "QUEUED");
-                },
-                [TEST_CTX](const RedisException &err) { FAULT(err.what()); },
-                {"echo", "in transaction"});
-            transPtr->execute(
-                [TEST_CTX](const RedisResult &r) {
-                    MANDATE(r.asArray().at(0).asString() == "in transaction");
-                },
-                [TEST_CTX](const RedisException &err) { FAULT(err.what()); });
-        });
-
-    // 17. Test a list of arguments with a timeout, also before the client is
-    // connected
-    auto timeoutClient = drogon::nosql::RedisClient::newRedisClient(
-        trantor::InetAddress("127.0.0.1", 6379), 1);
-    timeoutClient->setTimeout(5.0);
-    for (int i = 0; i < 2; ++i)
-    {
-        try
-        {
-            MANDATE(timeoutClient->execCommandArgvSync(toString,
-                                                       {"echo", binaryValue}) ==
-                    binaryValue);
-        }
-        catch (const RedisException &err)
-        {
-            FAULT(err.what());
-        }
-    }
-
-#ifdef __cpp_impl_coroutine
-    auto argvCoroTest = [TEST_CTX, binaryValue]() -> drogon::Task<> {
-        // 18
-        try
-        {
-            auto r = co_await redisClient->execCommandArgvCoro(
-                {"echo", binaryValue});
-            MANDATE(r.asString() == binaryValue);
-        }
-        catch (const RedisException &err)
-        {
-            FAULT(err.what());
-        }
-    };
-    drogon::sync_wait(argvCoroTest());
-#endif
 }
 
 namespace
@@ -390,6 +286,69 @@ struct Retry : public std::enable_shared_from_this<Retry>
     std::promise<int> done;
 };
 }  // namespace
+
+DROGON_TEST(RedisCommandArgv)
+{
+    const auto toString = [](const RedisResult &r) { return r.asString(); };
+    const auto toInteger = [](const RedisResult &r) { return r.asInteger(); };
+    const std::string binary("a %s\r\n\0%", 9);
+    for (const double timeout : {-1.0, 5.0})
+    {
+        auto client = RedisClient::newRedisClient(
+            trantor::InetAddress("127.0.0.1", 6379));
+        client->setTimeout(timeout);
+        // The client is not connected yet
+        CHECK_THROWS_AS(client->execCommandArgvSync(toString, {}),
+                        RedisException);
+        CHECK_THROWS_AS(client->execCommandSync(toString, "get %"),
+                        RedisException);
+        CHECK(client->execCommandArgvSync(toString, {"echo", binary}) ==
+              binary);
+
+        std::vector<std::string> keys;
+        for (int i = 0; i < 1000; ++i)
+            keys.push_back("argv " + std::to_string(i));
+        std::vector<std::string_view> mset{"mset"};
+        std::vector<std::string_view> del{"del"};
+        for (const auto &key : keys)
+        {
+            mset.insert(mset.end(), {key, binary});
+            del.push_back(key);
+        }
+        CHECK(client->execCommandArgvSync(toString, mset) == "OK");
+        CHECK(client->execCommandArgvSync(toInteger, del) == 1000);
+
+#ifdef __cpp_impl_coroutine
+        auto echo = [client, binary]() -> drogon::Task<std::string> {
+            auto result =
+                co_await client->execCommandArgvCoro({"echo", binary});
+            co_return result.asString();
+        };
+        CHECK(drogon::sync_wait(echo()) == binary);
+#endif
+
+        auto transaction = client->newTransaction();
+        CHECK(transaction->execCommandArgvSync(toString, {"echo", binary}) ==
+              "QUEUED");
+        std::promise<std::string> executed;
+        transaction->execute(
+            [&executed](const RedisResult &r) {
+                executed.set_value(r.asArray().at(0).asString());
+            },
+            [&executed](const RedisException &err) {
+                executed.set_value(err.what());
+            });
+        CHECK(executed.get_future().get() == binary);
+
+        // An invalid command cancels the transaction
+        transaction.reset();
+        transaction = client->newTransaction();
+        CHECK_THROWS_AS(transaction->execCommandArgvSync(toString, {}),
+                        RedisException);
+        CHECK_THROWS_AS(transaction->execCommandArgvSync(toString, {"ping"}),
+                        RedisException);
+    }
+}
 
 DROGON_TEST(RedisRetryAfterDisconnect)
 {
